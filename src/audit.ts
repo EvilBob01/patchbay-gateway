@@ -1,7 +1,8 @@
 // Append-only tools/call audit trail (plus `event: 'rate-limit'` lines for
 // throttled requests, see recordRateLimit, `event: 'tool-pin'` lines for
-// rug-pull protection, see recordToolPinEvent, and `event: 'backend'` lines for
-// backend crash recovery, see recordBackendEvent).
+// rug-pull protection, see recordToolPinEvent, `event: 'backend'` lines for
+// backend crash recovery, see recordBackendEvent, and one line per resources/*
+// and prompts/* request, see recordAccess).
 //
 // Deliberately NOT part of logger.ts. That is a 65-line console wrapper whose
 // output goes to the journal and is shaped for humans reading a tail; this has
@@ -164,6 +165,64 @@ export function recordToolCall(entry: ToolCallAuditEntry): void {
   }) + '\n';
 
   appendLine(line);
+}
+
+/** The resource and prompt methods recordAccess writes a line for. */
+export type AccessMethod =
+  | 'resources/list' | 'resources/read' | 'resources/templates/list'
+  | 'prompts/list' | 'prompts/get';
+
+export interface AccessAuditEntry {
+  method: AccessMethod;
+  identity: CallerIdentity;
+  sessionId?: string;
+  /** resources/read and prompts/get: the backend it routed to, once resolved. */
+  backend?: string;
+  /** resources/read: the URI. prompts/get: the prompt name. */
+  target?: string;
+  ok: boolean;
+  durationMs: number;
+  errorCode?: number | string;
+  errorMessage?: string;
+  /** read/get: the backend-level decision (policy.decideBackend). */
+  authz?: AuthzDecision;
+  /** list methods: entries returned, and entries withheld by policy. */
+  returned?: number;
+  hidden?: number;
+  /** list methods: backends withheld by policy, by name. */
+  hiddenBackends?: string[];
+  /** prompts/get arguments. Only populated when MCP_AUDIT_LOG_ARGUMENTS=true. */
+  arguments?: unknown;
+}
+
+/**
+ * Record one resources/* or prompts/* request, in the same file and the same
+ * flattened shape as tools/call lines, with `event` set to the method.
+ * Fire-and-forget like recordToolCall. A read or get the policy refuses is
+ * recorded with decision 'deny' even though the caller is told only "unknown".
+ */
+export function recordAccess(entry: AccessAuditEntry): void {
+  if (!ENABLED) return;
+  appendLine(JSON.stringify({
+    ts: new Date().toISOString(),
+    event: entry.method,
+    user: entry.identity.username,
+    identityKind: entry.identity.kind,
+    identitySource: entry.identity.source,
+    ...(entry.identity.tier ? { tier: entry.identity.tier } : {}),
+    sessionId: entry.sessionId ?? null,
+    ...(entry.target !== undefined ? { target: entry.target } : {}),
+    backend: entry.backend ?? null,
+    ok: entry.ok,
+    ...(entry.authz ? { decision: entry.authz.allowed ? 'allow' : 'deny', authzRule: entry.authz.rule, authzReason: entry.authz.reason } : {}),
+    ...(entry.returned !== undefined ? { returned: entry.returned } : {}),
+    ...(entry.hidden !== undefined ? { hidden: entry.hidden } : {}),
+    ...(entry.hiddenBackends?.length ? { hiddenBackends: entry.hiddenBackends } : {}),
+    durationMs: entry.durationMs,
+    ...(entry.errorCode !== undefined ? { errorCode: entry.errorCode } : {}),
+    ...(entry.errorMessage ? { errorMessage: entry.errorMessage } : {}),
+    ...(LOG_ARGUMENTS && entry.method === 'prompts/get' ? { arguments: entry.arguments ?? null } : {}),
+  }) + '\n');
 }
 
 function appendLine(line: string): void {

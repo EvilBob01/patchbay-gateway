@@ -835,8 +835,27 @@ one returns JSON-RPC error `-32003` and is audited with `decision: "deny"` and t
 that decided (for example `users.bob`). With no policy file, everyone may use every
 enabled tool.
 
-The policy covers **tools only**. Backend resources and prompts are aggregated but not
-yet filtered.
+#### Resources, resource templates and prompts
+
+The same rules decide, **per backend**, with no extra keys. A backend's resources,
+resource templates and prompts are visible to a caller only when their rule has a
+**whole-backend** allow for it, meaning `"*"` or `"<backend-glob>/*"` (a tool part
+of only `*`), and no whole-backend deny. Tool-level patterns such as
+`"*/read-command"` or `"billing/get_secret"` neither grant nor remove them, because
+a resource is not a tool and a tool glob like `"*-command"` must not match one by
+accident. In the example above, `alice` sees every backend's resources and prompts
+(her deny is tool-level), while `bob` sees none: his role is made only of tool
+patterns. Give him `"files/*"` to let him read the `files` backend's resources.
+
+What the caller cannot use is left out of `resources/list`,
+`resources/templates/list` and `prompts/list`. A `resources/read` or `prompts/get`
+for it answers `-32602` (`Unknown resource` / `Unknown prompt`), exactly like a
+target that does not exist, so the error cannot be used to probe the policy. Every
+one of these requests is audited (see [Audit log](#audit-log)).
+
+If two backends serve the same resource URI or prompt name, the gateway keeps both,
+logs a warning, and routes each caller to the first of them, by backend name, that
+the caller may use.
 
 ### `trifecta` section
 
@@ -939,6 +958,18 @@ line:
 | `durationMs`, `errorCode`, `errorMessage` | Timing and failure detail. |
 | `trifecta` | Present when the call would have completed the trifecta: `sessionAxes`, `toolAxes`, `completing`, `sources`, `blocked`, plus the override `reason` if an allow rule let it through. |
 | `arguments` | Only with `MCP_AUDIT_LOG_ARGUMENTS=true`. |
+
+Resources and prompts add one line per request, with `event` set to the method
+(`resources/list`, `resources/read`, `resources/templates/list`, `prompts/list`,
+`prompts/get`), the same identity, `sessionId`, `ok`, `durationMs` and error fields,
+and:
+
+- reads and gets: `target` (the URI or prompt name), `backend`, and `decision` /
+  `authzRule` / `authzReason`. A refused one is recorded with `decision:"deny"` and
+  `errorCode:-32602`, although the caller is told only that the target is unknown.
+  Prompt arguments only with `MCP_AUDIT_LOG_ARGUMENTS=true`.
+- lists: `returned`, `hidden` (entries withheld by policy; for templates, backends)
+  and `hiddenBackends`.
 
 Rug-pull protection adds `"event":"tool-pin"` lines with `action` (`baseline`,
 `tofu`, `held`, `approved`, `rejected`, `removed`, `returned`, `reverted`),

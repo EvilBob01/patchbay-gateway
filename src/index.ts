@@ -9,7 +9,9 @@ async function main() {
   const { cleanup, createServerInstance } = await createServer();
   // stdio is inherently single-session, but it takes an instance from the same
   // factory as the HTTP paths so there is only one way to build a server.
-  const server = createServerInstance();
+  // singleUser: its requests carry no session id, so its lethal-trifecta
+  // state gets a fixed key of its own (trifecta.ts, trifectaStateKey).
+  const server = createServerInstance({ singleUser: true });
 
   await server.connect(transport);
 

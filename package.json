@@ -1,6 +1,6 @@
 {
   "name": "patchbay-gateway",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "author": "Patchbay Gateway contributors",
   "contributors": [
     "ptbsare",
@@ -39,7 +39,7 @@
     "hooks:install": "git config core.hooksPath scripts/git-hooks"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.30.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@types/cors": "^2.8.17",
     "@types/express-session": "^1.18.1",
     "archiver": "^7.0.1",

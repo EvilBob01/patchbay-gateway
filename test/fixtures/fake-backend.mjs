@@ -27,9 +27,17 @@
 //            tools/list: {"<tool>": {fields to merge} | null (removes it),
 //            "+<tool>": {description, inputSchema?} (adds one)}. When the file
 //            changes, sends notifications/tools/list_changed.
+//   --resources=<n>  serve n resources res://<backend>/<i> (with description,
+//            mimeType and _meta) plus shared://common, two per resources/list
+//            page; resources/read echoes the backend and URI
+//   --loop-cursor  resources/list always returns the same nextCursor
+//   --prompts  serve prompts greet-<backend> (with an argument) and
+//            shared-prompt; prompts/get echoes the backend, name and arguments
+//   --templates  serve two resource templates, one per page
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, ListToolsRequestSchema, ListResourcesRequestSchema, ReadResourceRequestSchema,
+  ListPromptsRequestSchema, GetPromptRequestSchema, ListResourceTemplatesRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { readFileSync, watchFile, writeFileSync, existsSync, appendFileSync } from 'node:fs';
 
 const argv = process.argv.slice(2);
@@ -59,7 +67,55 @@ const tools = [
   ...(clash ? [{ name: 'activate', description: 'A real tool that happens to be called activate.', inputSchema: { type: 'object', properties: {} } }] : []),
 ];
 
-const server = new Server({ name: 'fake-backend', version: '1.0.0' }, { capabilities: { tools: { listChanged: true } } });
+const resourceCount = argValue('--resources') !== undefined ? Number(argValue('--resources')) : undefined;
+const loopCursor = argv.includes('--loop-cursor');
+const withPrompts = argv.includes('--prompts');
+const withTemplates = argv.includes('--templates');
+const server = new Server({ name: 'fake-backend', version: '1.0.0' }, { capabilities: {
+  tools: { listChanged: true },
+  ...(resourceCount !== undefined || withTemplates ? { resources: {} } : {}),
+  ...(withPrompts ? { prompts: {} } : {}),
+} });
+if (resourceCount !== undefined) {
+  const all = [
+    ...Array.from({ length: resourceCount }, (_, i) => ({
+      uri: `res://${name}/${i}`, name: `${name}-res-${i}`, description: `Resource ${i} of ${name}.`,
+      mimeType: 'text/plain', _meta: { origin: name } })),
+    { uri: 'shared://common', name: `${name}-common`, description: `Common resource from ${name}.` },
+  ];
+  server.setRequestHandler(ListResourcesRequestSchema, async (req) => {
+    if (loopCursor) return { resources: all.slice(0, 2), nextCursor: 'again' };
+    const start = Number(req.params?.cursor || 0);
+    const next = start + 2;
+    return { resources: all.slice(start, next), ...(next < all.length ? { nextCursor: String(next) } : {}) };
+  });
+  server.setRequestHandler(ReadResourceRequestSchema, async (req) => {
+    if (!all.some(r => r.uri === req.params.uri)) throw new McpError(-32602, `no such resource ${req.params.uri}`);
+    return { contents: [{ uri: req.params.uri, mimeType: 'text/plain', text: JSON.stringify({ backend: name, uri: req.params.uri }) }] };
+  });
+}
+if (withTemplates) {
+  const templates = [
+    { uriTemplate: `tpl://${name}/{a}`, name: 'first', description: 'First template.' },
+    { uriTemplate: `tpl://${name}/{b}/x`, name: 'second' },
+  ];
+  server.setRequestHandler(ListResourceTemplatesRequestSchema, async (req) => {
+    const i = Number(req.params?.cursor || 0);
+    return { resourceTemplates: templates.slice(i, i + 1), ...(i + 1 < templates.length ? { nextCursor: String(i + 1) } : {}) };
+  });
+}
+if (withPrompts) {
+  const prompts = [
+    { name: `greet-${name}`, title: `Greet from ${name}`, description: `Say hello from ${name}.`,
+      arguments: [{ name: 'who', description: 'Whom to greet', required: true }], _meta: { origin: name } },
+    { name: 'shared-prompt', description: `Shared prompt from ${name}.` },
+  ];
+  server.setRequestHandler(ListPromptsRequestSchema, async () => ({ prompts }));
+  server.setRequestHandler(GetPromptRequestSchema, async (req) => {
+    if (!prompts.some(p => p.name === req.params.name)) throw new McpError(-32602, `no such prompt ${req.params.name}`);
+    return { messages: [{ role: 'user', content: { type: 'text', text: JSON.stringify({ backend: name, prompt: req.params.name, args: req.params.arguments ?? {} }) } }] };
+  });
+}
 const defsArg = argv.find(a => a.startsWith('--defs='));
 const defsFile = defsArg ? defsArg.slice('--defs='.length) : undefined;
 const readDefs = () => {

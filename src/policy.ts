@@ -48,6 +48,17 @@
 // mcp_server.json and the backend's own tools/list -- exposed-name overrides in
 // tool_config.json are cosmetic and do not affect policy. deny beats allow. A
 // rule with no "allow" key allows nothing; a missing "default" means allow all.
+//
+// Resources, resource templates and prompts (decideBackend) are authorized per
+// backend, from the same rules and with no extra keys. A backend's resources
+// and prompts are visible to an identity only when its rule holds a
+// WHOLE-BACKEND allow for it -- "*" or "<backend-glob>/*", i.e. a pattern whose
+// tool part is only "*" -- and no whole-backend deny. Tool-level patterns
+// ("*/read-command", "billing/get_secret") neither grant nor take away
+// resources and prompts: a resource is not a tool, and a tool glob such as
+// "*-command" must not accidentally match one. So "alice: allow forgejo/*"
+// sees forgejo's resources and prompts and nobody else's, "deny billing/*"
+// hides billing's, and a role made only of tool patterns sees none.
 import { readFile, stat, writeFile, rename } from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -95,6 +106,13 @@ export interface ToolClassDecision {
   source: string;
 }
 
+/** A backend-level request: resources, resource templates and prompts. */
+export interface BackendAuthzRequest {
+  identity: CallerIdentity;
+  backend: string;
+  sessionId?: string;
+}
+
 export interface AuthzDecision {
   allowed: boolean;
   /** Which part of the policy decided, for the audit trail, e.g. "users.alice". */
@@ -108,13 +126,23 @@ interface CompiledRule {
   deny: Matcher[];
 }
 
-interface Matcher { backend: RegExp; tool: RegExp }
+interface Matcher {
+  backend: RegExp;
+  tool: RegExp;
+  /** The tool part is "*" (or only stars): the pattern names the whole backend. */
+  wholeBackend: boolean;
+}
 
 /** What the rest of the gateway asks. Pure; safe to call many times per request. */
 export interface CompiledPolicy {
   /** False when no policy file exists -- the "nothing configured" fast path. */
   configured: boolean;
   decide(req: AuthzRequest): AuthzDecision;
+  /**
+   * May this identity see and use the backend's resources, resource templates
+   * and prompts? Whole-backend rules only; see the note at the top of the file.
+   */
+  decideBackend(req: BackendAuthzRequest): AuthzDecision;
   /**
    * The "trifecta" section (lethal-trifecta classification and per-session
    * blocking, see trifecta.ts), compiled with the rest of the file so that it
@@ -147,14 +175,15 @@ function compilePattern(p: unknown, where: string): Matcher {
   if (typeof p !== 'string' || p.length === 0) {
     throw new Error(`${where}: patterns must be non-empty strings`);
   }
-  if (p === '*') return { backend: /^.*$/, tool: /^.*$/ };
+  if (p === '*') return { backend: /^.*$/, tool: /^.*$/, wholeBackend: true };
   const slash = p.indexOf('/');
   // Require the separator: a bare "forgejo" is ambiguous (backend? tool?) and
   // the safe reading of an ambiguous security rule is "reject the file".
   if (slash <= 0 || slash === p.length - 1) {
     throw new Error(`${where}: pattern "${p}" must be "*" or "<backend>/<tool>" (use "${p}/*" for a whole backend)`);
   }
-  return { backend: globToRegExp(p.slice(0, slash)), tool: globToRegExp(p.slice(slash + 1)) };
+  const toolGlob = p.slice(slash + 1);
+  return { backend: globToRegExp(p.slice(0, slash)), tool: globToRegExp(toolGlob), wholeBackend: /^\*+$/.test(toolGlob) };
 }
 
 function compileList(list: unknown, where: string): Matcher[] {
@@ -190,12 +219,17 @@ function matchesAny(ms: Matcher[], backend: string, tool: string): boolean {
   return ms.some(m => m.backend.test(backend) && m.tool.test(tool));
 }
 
+function matchesWholeBackend(ms: Matcher[], backend: string): boolean {
+  return ms.some(m => m.wholeBackend && m.backend.test(backend));
+}
+
 const ALLOW_ALL_RULE: CompiledRule = { name: 'default(implicit)', allow: [compilePattern('*', '')], deny: [] };
 
 /** No file: everyone keeps everything. This is the pre-authz behaviour. */
 export const NO_POLICY: CompiledPolicy = Object.freeze({
   configured: false,
   decide: (): AuthzDecision => ({ allowed: true, rule: 'none', reason: 'no tool policy configured' }),
+  decideBackend: (): AuthzDecision => ({ allowed: true, rule: 'none', reason: 'no tool policy configured' }),
   trifecta: DEFAULT_TRIFECTA,
   classifyTool: (_b: string, _t: string, annotations?: { readOnlyHint?: unknown } | null) => classifyByHint(annotations),
 });
@@ -204,6 +238,7 @@ export const NO_POLICY: CompiledPolicy = Object.freeze({
 const denyAllPolicy = (why: string): CompiledPolicy => ({
   configured: true,
   decide: () => ({ allowed: false, rule: 'invalid-policy', reason: `tool policy is invalid: ${why}` }),
+  decideBackend: () => ({ allowed: false, rule: 'invalid-policy', reason: `tool policy is invalid: ${why}` }),
   trifecta: DEFAULT_TRIFECTA,
   classifyTool: () => ({ toolClass: 'write', source: 'invalid-policy' }),
 });
@@ -272,6 +307,13 @@ export function compilePolicy(raw: unknown): CompiledPolicy {
       if (matchesAny(rule.deny, backend, tool)) return { allowed: false, rule: rule.name, reason: 'matched deny' };
       if (matchesAny(rule.allow, backend, tool)) return { allowed: true, rule: rule.name, reason: 'matched allow' };
       return { allowed: false, rule: rule.name, reason: 'not in allow list' };
+    },
+    decideBackend({ identity, backend }: BackendAuthzRequest): AuthzDecision {
+      const rule = ruleFor(identity);
+      if (!rule) return { allowed: false, rule: 'unknown-identity', reason: 'caller identity could not be resolved' };
+      if (matchesWholeBackend(rule.deny, backend)) return { allowed: false, rule: rule.name, reason: 'matched whole-backend deny' };
+      if (matchesWholeBackend(rule.allow, backend)) return { allowed: true, rule: rule.name, reason: 'matched whole-backend allow' };
+      return { allowed: false, rule: rule.name, reason: 'no whole-backend allow' };
     },
   };
 }

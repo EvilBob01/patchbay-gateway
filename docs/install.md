@@ -66,7 +66,7 @@ Read it first:
    that **tag** rather than `main`, so you know exactly which version you are reading:
 
    ```bash
-   TAG=v1.2.0   # the release you picked
+   TAG=v1.2.1   # the release you picked
    curl -fsSLO "https://raw.githubusercontent.com/EvilBob01/patchbay-gateway/$TAG/scripts/install.sh"
    ```
 
@@ -195,7 +195,7 @@ checkout with `git archive --prefix=patchbay-gateway/ -o source.tgz HEAD`.
 On any machine with Git and Node.js 20+ (Linux, macOS or Windows):
 
 ```bash
-git clone --branch v1.2.0 --single-branch https://github.com/EvilBob01/patchbay-gateway.git
+git clone --branch v1.2.1 --single-branch https://github.com/EvilBob01/patchbay-gateway.git
 cd patchbay-gateway
 npm ci --ignore-scripts
 npm run build

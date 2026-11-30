@@ -1,5 +1,70 @@
 # Changelog
 
+## 1.2.1 (2026-11-30)
+
+### Security
+
+- **A request without credentials could stop the gateway.** One request with a
+  `gzip` body followed by extra bytes ended the process with an unhandled zlib
+  error, because the request body is parsed before authentication. 1.2.0 is
+  affected. Fixed by `body-parser` 1.20.9
+  ([GHSA-27r3-jxmh-p828](https://github.com/advisories/GHSA-27r3-jxmh-p828)).
+- **MCP SDK 1.30.0 → 1.32.2** (`@modelcontextprotocol/sdk`). This clears the
+  `npm audit` advisories filed against the SDK itself. The newest protocol
+  version is still `2025-11-25`.
+- **Other dependencies updated** (lockfile only): `proxy-addr` 2.0.8, `qs`
+  6.16.2, `zod` 3.24.3 → 4.6.7, `zod-to-json-schema` 3.25.2, `hono` 4.13.23,
+  `@hono/node-server` 2.1.11, `fast-uri` 3.1.9 and `ip-address` 10.7.7. The
+  bundled `catalog-server` now imports `zod/v3`, so its tool definitions are the
+  same as before and need no re-approval under rug-pull protection.
+- **Still reported by `npm audit`:** 5 moderate entries (`glob`, `minimatch` and,
+  through them, `archiver`, `archiver-utils` and `zip-stream`). Clearing them
+  needs a major `archiver` upgrade, not made here. The gateway uses `archiver`
+  only to build the installer ZIP for a signed-in admin, from fixed paths; it
+  does not call the `glob` package or pass anyone's pattern to `minimatch`.
+- **Resources, resource templates and prompts follow the tool policy.** Before,
+  `resources/*` and `prompts/*` bypassed `tool_policy.json` and the audit log
+  entirely: a backend hidden from a user by tool policy still had its resources
+  and prompts listed and readable by that user. They are now authorized per
+  backend from the same rules (a whole-backend allow such as `"*"` or
+  `"web01/*"` grants them; see configuration.md), filtered from every list, and
+  a read or get of a hidden one answers `-32602` like an unknown target. Every
+  request writes an audit line. **Behaviour change:** a user whose rules are
+  only tool-level patterns (for example a read-only role) no longer sees any
+  backend's resources or prompts until given a `"<backend>/*"` allow.
+- **No shared lethal-trifecta bucket.** A request without a session id used to
+  share one trifecta state with every other such request. It is now keyed on the
+  caller's identity, the stdio entry point gets a key of its own, and a request
+  with neither fails closed.
+
+### Behaviour changes
+
+- **Redirects from `http` and `sse` backends** are followed only within the same
+  origin (scheme, host and port), or from `http` to `https` on the default
+  ports. A POST answered with 301, 302 or 303 is not followed. A backend whose
+  `url` redirects elsewhere now fails to connect with `Redirect to … not
+  followed`; set `url` to the final address.
+- **JSON-RPC batches on `/mcp`** with more than 100 messages are refused with
+  HTTP 400. The request body limit is unchanged: the gateway's own parser stops
+  JSON bodies at 100 KB, below the SDK's new 4 MiB limit.
+
+### Fixes
+
+- `resources/read` and `prompts/get` for an unknown target return `-32602`
+  instead of an internal error (`-32603`).
+- `resources/templates/list` no longer echoes the request's cursor back as
+  `nextCursor`, which made a paginating client loop forever. Every page of every
+  backend is fetched and returned in one answer.
+- The gateway no longer advertises `resources.subscribe`, which it never
+  implemented.
+- Backend `resources/list` and `prompts/list` are paginated (a repeated cursor
+  or more than 100 pages stops with a warning). Before, only page 1 was read.
+- A resource URI or prompt name served by two backends is logged and kept for
+  both, instead of the later backend silently replacing the earlier one.
+- Resource and prompt entries keep the backend's `name`, `title`,
+  `description`, `mimeType`, `arguments` and `_meta` instead of a placeholder
+  "details omitted" entry.
+
 ## 1.2.0 (2026-11-18)
 
 ### Features

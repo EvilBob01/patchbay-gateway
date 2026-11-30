@@ -38,8 +38,11 @@ is an independent implementation.
   succeeds. A failing backend call can still return content in its error text.
 - State is per MCP transport session id, the same key as caller identity. It is
   dropped in `disposeSession()` on close, error or idle reap. Sessions never share
-  it. stdio mode, or a request whose session id cannot be resolved, uses one shared
-  bucket. Sharing only makes the check stricter.
+  it. There is **no shared fallback bucket**. The stdio entry point has a fixed key
+  of its own (one process, one user). A request with no session id is keyed on the
+  caller's identity (`user`, `static` or `anonymous`), so two users never pool
+  their axes. A request with neither is refused for any call that carries an axis
+  (`trifecta.reason:"no-state-key"`; monitor mode only flags it).
 - Every refused call is in the tools/call audit log with `ok:false`, the caller
   identity, `errorCode:-32010` and a `trifecta` object holding `sessionAxes`,
   `toolAxes`, `completing`, `sources` and `blocked:true`. Calls that an allow rule

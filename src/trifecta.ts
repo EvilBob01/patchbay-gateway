@@ -334,15 +334,40 @@ interface SessionTrifecta {
 }
 const sessions = new Map<string, SessionTrifecta>();
 
-// stdio mode and any request whose session cannot be resolved share one bucket.
-// Sharing only ever makes the policy stricter, never looser.
-const NO_SESSION = '(no-session)';
+// State is keyed by an opaque string the caller builds with trifectaStateKey:
+// the transport session id when there is one, the stdio entry point's fixed
+// key, or the caller's identity. There is deliberately NO shared fallback
+// bucket: one used to exist ('(no-session)'), and on any request without a
+// session id it pooled every caller's axes, so user A's untrusted read plus
+// user B's private read would block user C. With no key at all, checkTrifecta
+// fails closed instead.
+
+/** The fixed key of the stdio entry point (index.ts): one process, one user. */
+export const STDIO_TRIFECTA_KEY = 'stdio:local';
+
+/**
+ * The trifecta state key for a request. The session id when there is one
+ * (sessions are server-generated UUIDs, so they cannot collide with the
+ * prefixed keys below). Otherwise the stdio key when the server instance is
+ * the single-user stdio one, otherwise the caller's identity when it is
+ * attributable. Undefined when none applies: checkTrifecta then refuses.
+ */
+export function trifectaStateKey(
+  sessionId: string | undefined, identity: CallerIdentity, singleUser = false,
+): string | undefined {
+  if (sessionId) return sessionId;
+  if (singleUser) return STDIO_TRIFECTA_KEY;
+  if (identity.kind === 'user' || identity.kind === 'static' || identity.kind === 'anonymous') {
+    return `identity:${identity.kind}:${identity.username}`;
+  }
+  return undefined;
+}
 
 export const clearSessionTrifecta = (sessionId: string): void => { sessions.delete(sessionId); };
 
-/** Axes this session has touched so far. For tests and diagnostics. */
-export const sessionAxes = (sessionId: string | undefined): Axis[] =>
-  AXES.filter(a => sessions.get(sessionId || NO_SESSION)?.touched.has(a));
+/** Axes this state key has touched so far. For tests and diagnostics. */
+export const sessionAxes = (stateKey: string | undefined): Axis[] =>
+  stateKey ? AXES.filter(a => sessions.get(stateKey)?.touched.has(a)) : [];
 
 export interface TrifectaDecision {
   allowed: boolean;
@@ -357,6 +382,8 @@ export interface TrifectaDecision {
     sources: Partial<Record<Axis, string>>;
     blocked: boolean;
     override?: { reason: string; identity?: string; tool?: string };
+    /** 'no-state-key': no session or identity to track state against (fail closed). */
+    reason?: string;
   };
   message?: string;
 }
@@ -388,7 +415,7 @@ function findOverride(cfg: TrifectaConfig, identity: CallerIdentity, backend: st
  * by a call engineered to fail.
  */
 export function checkTrifecta(
-  sessionId: string | undefined,
+  stateKey: string | undefined,
   identity: CallerIdentity,
   backend: string,
   toolName: string,
@@ -397,10 +424,33 @@ export function checkTrifecta(
   const mode = cfg.mode;
   if (mode === 'off') return { allowed: true };
 
-  const sid = sessionId || NO_SESSION;
   const toolKey = `${backend}${separator}${toolName}`;
   const cls = classifyTool(backend, toolName, cfg);
   const toolAxes = axesOf(cls);
+
+  // No key: nowhere to accumulate, and no shared bucket to fall back to. A
+  // call that touches no axis can never contribute to exfiltration, so it
+  // passes; anything else is refused in enforce mode and flagged in monitor.
+  if (!stateKey) {
+    if (toolAxes.length === 0) return { allowed: true };
+    const detail = {
+      mode, sessionAxes: [] as Axis[], toolAxes, completing: toolAxes, sources: {},
+      blocked: mode === 'enforce', reason: 'no-state-key',
+    };
+    if (mode === 'monitor') {
+      logger.warn(`trifecta: MONITOR (would block, no session or identity to key state on) user=${identity.username} tool=${toolKey}`);
+      return { allowed: true, detail };
+    }
+    logger.warn(`trifecta: BLOCKED (no session or identity to key state on) user=${identity.username} tool=${toolKey}`);
+    return {
+      allowed: false, detail,
+      message: `Blocked by the gateway's lethal-trifecta policy: the request for "${toolKey}" carries ` +
+        `no session and no attributable identity, so the gateway cannot track what this caller ` +
+        `has already read, and it refuses calls that read or send data rather than guess. ` +
+        `Nothing was sent to the backend. Reconnect with a session or a named credential.`,
+    };
+  }
+  const sid = stateKey;
 
   let state = sessions.get(sid);
   const have = AXES.filter(a => state?.touched.has(a));

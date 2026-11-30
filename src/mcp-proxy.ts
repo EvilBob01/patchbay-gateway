@@ -34,12 +34,12 @@ import { readFile } from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
-import { recordToolCall, recordRateLimit, recordToolPinEvent, recordBackendEvent } from './audit.js';
+import { recordToolCall, recordRateLimit, recordToolPinEvent, recordBackendEvent, recordAccess, type AccessMethod } from './audit.js';
 import { BackendSupervisor, BACKEND_UNAVAILABLE_CODE, unavailableMessage, replaceLabel, type BackendStatus, type BackendTransition, type ReplaceCause } from './backendHealth.js';
 import { ToolPinStore, PIN_TOOLS_ENABLED, PIN_NEW_BACKENDS, TOOL_PINS_PATH, TOOL_PENDING_REVIEW_CODE, hashDefinition, type PinEvent, type PinSnapshot } from './toolPins.js';
 import { UNKNOWN_IDENTITY, type CallerIdentity } from './identity.js';
 import { currentPolicy, AUTHZ_DENIED_CODE, type AuthzDecision } from './policy.js';
-import { checkTrifecta, configureTrifecta, summarizeClassification, selfCompletingTools, backendKind, TRIFECTA_BLOCKED_CODE, type TrifectaDecision, type TrifectaConfig } from './trifecta.js';
+import { checkTrifecta, trifectaStateKey, configureTrifecta, summarizeClassification, selfCompletingTools, backendKind, TRIFECTA_BLOCKED_CODE, type TrifectaDecision, type TrifectaConfig } from './trifecta.js';
 import { buildCollapsePlan, renderCollapsedTool, resolveCollapsedCall, shouldCollapseTools, HOST_PARAM, type CollapsePlan } from './collapse.js';
 import { shapeToolResult } from './tool-result.js';
 import { buildLazyIndex, isLazyConfig, renderActivateTool, renderGatewayTools, activateText, searchText, describeText, isMetaName, gatewayToolName,
@@ -122,8 +122,93 @@ async function loadToolOrderRanks(): Promise<Map<string, number>> {
 // Keep track of connected clients and the maps globally within this module
 let currentConnectedClients: ConnectedClient[] = [];
 const toolToClientMap = new Map<string, { client: ConnectedClient, toolInfo: Tool }>(); // Store full tool info
-const resourceToClientMap = new Map<string, ConnectedClient>();
-const promptToClientMap = new Map<string, ConnectedClient>();
+// Resources (by URI) and prompts (by name), per backend. Two backends may
+// serve the same URI or prompt name: both entries are kept, a warning is
+// logged, and each caller is routed to the first such backend, by name, that
+// policy lets them use (pickAllowed). A flat key -> client map used to let the
+// later backend silently replace the earlier one.
+interface Listed<T> { client: ConnectedClient; item: T }
+type Registry<T> = Map<string, Map<string, Listed<T>>>;
+const resourceRegistry: Registry<Resource> = new Map();
+const promptRegistry: Registry<Prompt> = new Map();
+
+function registryAdd<T>(reg: Registry<T>, kind: 'resource' | 'prompt', key: string, client: ConnectedClient, item: T): void {
+  let byBackend = reg.get(key);
+  if (!byBackend) { byBackend = new Map(); reg.set(key, byBackend); }
+  if (byBackend.size > 0 && !byBackend.has(client.name)) {
+    logger.warn(`Duplicate ${kind} ${JSON.stringify(key)} is served by more than one backend (${[...byBackend.keys(), client.name].sort().join(', ')}); `
+      + `each caller gets the first of these, by backend name, that the tool policy lets them use.`);
+  }
+  byBackend.set(client.name, { client, item });
+}
+
+function registryDropBackend<T>(reg: Registry<T>, backend: string): void {
+  for (const [key, byBackend] of reg) {
+    byBackend.delete(backend);
+    if (byBackend.size === 0) reg.delete(key);
+  }
+}
+
+/** The entry this caller is routed to: the first backend, by name, they may use. */
+function pickAllowed<T>(byBackend: Map<string, Listed<T>> | undefined, allowed: (backend: string) => boolean): Listed<T> | undefined {
+  if (!byBackend) return undefined;
+  for (const b of [...byBackend.keys()].sort()) if (allowed(b)) return byBackend.get(b);
+  return undefined;
+}
+
+const isMethodNotFound = (error: any): boolean => error?.name === 'McpError' && error?.code === -32601;
+
+/** Upper bound on pages fetched from one backend's list method, per call. */
+const MAX_LIST_PAGES = 100;
+
+/**
+ * Every page of a backend's resources/list, prompts/list or
+ * resources/templates/list. Stops on a repeated cursor (a backend that loops)
+ * and after MAX_LIST_PAGES, with a warning either way.
+ */
+async function listAllPages<T>(c: ConnectedClient, method: 'resources/list' | 'prompts/list' | 'resources/templates/list',
+    schema: any, field: string, meta?: unknown): Promise<T[]> {
+  const out: T[] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  for (let page = 1; page <= MAX_LIST_PAGES; page++) {
+    const params: Record<string, unknown> = {};
+    if (cursor !== undefined) params.cursor = cursor;
+    if (meta !== undefined) params._meta = meta;
+    const result: any = await c.client.request({ method, params } as any, schema);
+    if (Array.isArray(result?.[field])) out.push(...result[field]);
+    const next = result?.nextCursor;
+    if (typeof next !== 'string' || next === '') return out;
+    if (seen.has(next)) {
+      logger.warn(`${c.name}: ${method} returned a cursor it had already returned; stopping after ${page} page(s).`);
+      return out;
+    }
+    seen.add(next);
+    cursor = next;
+  }
+  logger.warn(`${c.name}: ${method} still had more after ${MAX_LIST_PAGES} pages; the rest is not listed.`);
+  return out;
+}
+
+/** (Re)load one backend's resources and prompts into the registries. */
+async function loadResourcesAndPrompts(c: ConnectedClient, when: string): Promise<void> {
+  registryDropBackend(resourceRegistry, c.name);
+  registryDropBackend(promptRegistry, c.name);
+  try {
+    for (const r of await listAllPages<Resource>(c, 'resources/list', ListResourcesResultSchema, 'resources')) {
+      if (typeof r?.uri === 'string') registryAdd(resourceRegistry, 'resource', r.uri, c, r);
+    }
+  } catch (error: any) {
+    if (!isMethodNotFound(error)) logger.error(`Error fetching resources from ${c.name} ${when}:`, error?.message || error);
+  }
+  try {
+    for (const pr of await listAllPages<Prompt>(c, 'prompts/list', ListPromptsResultSchema, 'prompts')) {
+      if (typeof pr?.name === 'string') registryAdd(promptRegistry, 'prompt', pr.name, c, pr);
+    }
+  } catch (error: any) {
+    if (!isMethodNotFound(error)) logger.error(`Error fetching prompts from ${c.name} ${when}:`, error?.message || error);
+  }
+}
 let currentToolConfig: ToolConfig = { tools: {} }; // Store loaded tool config
 let currentActiveServersConfig: Record<string, TransportConfig> = {}; // Added for retry logic
 let currentSeparator: string = DEFAULT_SERVER_TOOLNAME_SEPERATOR; // Store the current separator
@@ -333,24 +418,7 @@ async function connectBackend(serverKey: string, cfg: TransportConfig, checkStal
     }
     watchClient(fresh);
 
-    for (const [key, value] of resourceToClientMap.entries()) if (value.name === serverKey) resourceToClientMap.delete(key);
-    for (const [key, value] of promptToClientMap.entries()) if (value.name === serverKey) promptToClientMap.delete(key);
-    try {
-        const result = await fresh.client.request({ method: 'resources/list', params: {} }, ListResourcesResultSchema);
-        result.resources?.forEach(resource => resourceToClientMap.set(resource.uri, fresh));
-    } catch (error: any) {
-        if (!(error?.name === 'McpError' && error?.code === -32601)) {
-            logger.error(`Error fetching resources from ${serverKey} after connecting:`, error?.message || error);
-        }
-    }
-    try {
-        const result = await fresh.client.request({ method: 'prompts/list', params: {} }, ListPromptsResultSchema);
-        result.prompts?.forEach(prompt => promptToClientMap.set(prompt.name, fresh));
-    } catch (error: any) {
-        if (!(error?.name === 'McpError' && error?.code === -32601)) {
-            logger.error(`Error fetching prompts from ${serverKey} after connecting:`, error?.message || error);
-        }
-    }
+    await loadResourcesAndPrompts(fresh, 'after connecting');
     toolPins?.endBaseline();
     // Map entries now point at the new client: rebuild the collapse/lazy/search caches.
     toolMapVersion++;
@@ -767,8 +835,8 @@ async function applyBackendConnections(newServerConfig: Config, newToolConfig: T
     logger.log("Clearing and repopulating internal maps (tools, resources, prompts)...");
     const previousTools = new Map(toolToClientMap);
     toolToClientMap.clear();
-    resourceToClientMap.clear();
-    promptToClientMap.clear();
+    resourceRegistry.clear();
+    promptRegistry.clear();
 
     // Repopulate Tools Map (through the tool pins: only approved definitions).
     // A backend that is down, or whose tools/list fails now, keeps its last-known
@@ -799,35 +867,11 @@ async function applyBackendConnections(newServerConfig: Config, newToolConfig: T
     toolMapVersion++;
     logger.log(`  Updated tool map with ${toolToClientMap.size} enabled tools.`);
 
-    // Repopulate Resources Map
+    // Repopulate the resource and prompt registries (all pages, duplicates logged).
     for (const connectedClient of liveClients()) {
-         try {
-             const result = await connectedClient.client.request({ method: 'resources/list', params: {} }, ListResourcesResultSchema);
-             if (result.resources) {
-                 result.resources.forEach(resource => resourceToClientMap.set(resource.uri, connectedClient));
-             }
-         } catch (error: any) {
-              if (!(error?.name === 'McpError' && error?.code === -32601)) { // Ignore 'Method not found'
-                  logger.error(`Error fetching resources from ${connectedClient.name} during map update:`, error?.message || error);
-              }
-         }
+        await loadResourcesAndPrompts(connectedClient, 'during map update');
     }
-     logger.log(`  Updated resource map with ${resourceToClientMap.size} resources.`);
-
-    // Repopulate Prompts Map
-    for (const connectedClient of liveClients()) {
-         try {
-             const result = await connectedClient.client.request({ method: 'prompts/list', params: {} }, ListPromptsResultSchema);
-             if (result.prompts) {
-                 result.prompts.forEach(prompt => promptToClientMap.set(prompt.name, connectedClient));
-             }
-         } catch (error: any) {
-              if (!(error?.name === 'McpError' && error?.code === -32601)) { // Ignore 'Method not found'
-                  logger.error(`Error fetching prompts from ${connectedClient.name} during map update:`, error?.message || error);
-              }
-         }
-    }
-    logger.log(`  Updated prompt map with ${promptToClientMap.size} prompts.`);
+    logger.log(`  Updated resource map with ${resourceRegistry.size} resources and prompt map with ${promptRegistry.size} prompts.`);
 
     // Lethal-trifecta classification follows the backend set (kinds are detected
     // from each backend's command line); log how the current tools classify.
@@ -1057,7 +1101,9 @@ export const createServer = async () => {
 
   // Backend connections are process-wide and shared; the *protocol* server is not.
   // Callers get a factory instead of a single instance -- see buildServerInstance.
-  return { cleanup, createServerInstance: () => buildServerInstance(sleep) };
+  // `singleUser`: the stdio entry point (index.ts). Its requests carry no
+  // session id; this gives its lethal-trifecta state a key of its own.
+  return { cleanup, createServerInstance: (opts: ServerInstanceOptions = {}) => buildServerInstance(sleep, opts) };
 };
 
 /**
@@ -1076,7 +1122,12 @@ export const createServer = async () => {
  * so the failure mode here was silent cross-session response delivery rather than
  * an error. Reproduced in repro-session-bleed.mjs before this change.
  */
-function buildServerInstance(sleep: (ms: number) => Promise<unknown>) {
+export interface ServerInstanceOptions {
+  /** One process, one user: the stdio entry point. See trifectaStateKey. */
+  singleUser?: boolean;
+}
+
+function buildServerInstance(sleep: (ms: number) => Promise<unknown>, opts: ServerInstanceOptions = {}) {
   // Create the per-session proxy server instance
   const server = new Server(
     {
@@ -1086,7 +1137,9 @@ function buildServerInstance(sleep: (ms: number) => Promise<unknown>) {
     {
       capabilities: {
         prompts: {},
-        resources: { subscribe: true },
+        // No `subscribe`: there is no resources/subscribe handler, and the
+        // gateway does not forward backends' resources/updated notifications.
+        resources: {},
         // Sent when a lazy backend is activated in this session (lazy.ts), and
         // when the approved tool set changes (toolPins.ts).
         tools: { listChanged: true },
@@ -1332,7 +1385,7 @@ function buildServerInstance(sleep: (ms: number) => Promise<unknown>) {
     // already touched. After authz, so a call the caller may not make at all is
     // never counted against the session. Before forwarding, so a refused call
     // never reaches the backend. Synchronous from here to the check-and-record.
-    const trifecta = checkTrifecta(sessionId, identity, clientForTool.name, originalToolNameForBackend, policy.trifecta);
+    const trifecta = checkTrifecta(trifectaStateKey(sessionId, identity, opts.singleUser), identity, clientForTool.name, originalToolNameForBackend, policy.trifecta);
     audit.trifecta = trifecta.detail;
     if (!trifecta.allowed) {
         throw gatewayError(TRIFECTA_BLOCKED_CODE, trifecta.message || 'Blocked by lethal-trifecta policy', { trifecta: trifecta.detail });
@@ -1537,7 +1590,7 @@ function buildServerInstance(sleep: (ms: number) => Promise<unknown>) {
       }
     }
     if (c.attempt > 0) {
-      const trifecta = checkTrifecta(c.sessionId, c.identity, c.backend, c.tool, policy.trifecta);
+      const trifecta = checkTrifecta(trifectaStateKey(c.sessionId, c.identity, opts.singleUser), c.identity, c.backend, c.tool, policy.trifecta);
       if (trifecta.detail) c.audit.trifecta = trifecta.detail;
       if (!trifecta.allowed) {
         return { refused: 'trifecta', error: gatewayError(TRIFECTA_BLOCKED_CODE, trifecta.message || 'Blocked by lethal-trifecta policy', { trifecta: trifecta.detail }) };
@@ -1845,154 +1898,174 @@ function buildServerInstance(sleep: (ms: number) => Promise<unknown>) {
     return { content: [{ type: 'text', text: searchText(query, hits, undefined) }] };
   };
 
-// ... rest of the file ...
+  // --- Resources, resource templates and prompts ---------------------------
+  //
+  // Authorized per backend (policy.decideBackend: whole-backend allow/deny rules
+  // from tool_policy.json), on every request, and audited (recordAccess). A
+  // backend the caller may not use contributes nothing to a list, and reading
+  // or getting from it answers exactly like a URI or prompt that does not exist
+  // (-32602), so the error cannot be used to probe what is hidden. The audit
+  // line still records the deny.
 
-  server.setRequestHandler(GetPromptRequestSchema, async (request) => {
-    const { name } = request.params;
-    const clientForPrompt = promptToClientMap.get(name);
-
-    if (!clientForPrompt) {
-      throw new Error(`Unknown prompt: ${name}`);
-    }
-
-    try {
-      logger.log('Forwarding prompt request:', name);
-
-      const response = await clientForPrompt.client.request(
-        {
-          method: 'prompts/get' as const,
-          params: {
-            name,
-            arguments: request.params.arguments || {},
-            _meta: request.params._meta || {
-              progressToken: undefined
-            }
-          }
-        },
-        GetPromptResultSchema
-      );
-
-      logger.log('Prompt result:', response);
-      return response;
-    } catch (error: any) {
-      const errorMessage = `Error getting prompt '${name}' from backend server '${clientForPrompt.name}': ${stripMcpPrefix(error.message || 'An unknown error occurred')}`;
-      logger.error(errorMessage, error);
-      throw new Error(errorMessage);
-    }
-  });
-
-  server.setRequestHandler(ListPromptsRequestSchema, async (request) => {
-    logger.log("Received prompts/list request - returning from cached map");
-    // Directly use the pre-populated map
-    const allPrompts: Prompt[] = [];
-     for (const [name, connectedClient] of promptToClientMap.entries()) {
-         // Similar simplification as tools/list
-         allPrompts.push({
-             name: name, // The map key is the original name
-             description: `[${connectedClient.name}] Prompt (details omitted in list)`,
-         });
-        }
-       logger.log(`Returning ${allPrompts.length} prompts from map.`);
-       return {
-         prompts: allPrompts,
-      nextCursor: undefined // Caching doesn't support pagination easily here
+  /** Who is asking, and a per-request memo of which backends they may use. */
+  const accessFor = async (extra: any) => {
+    const identity = identityFor(extra);
+    const sessionId = extra?.sessionId as string | undefined;
+    const policy = await currentPolicy();
+    const decisions = new Map<string, AuthzDecision>();
+    const decide = (backend: string): AuthzDecision => {
+      let d = decisions.get(backend);
+      if (!d) { d = policy.decideBackend({ identity, backend, sessionId }); decisions.set(backend, d); }
+      return d;
     };
-  });
+    return { identity, sessionId, decide, allowed: (backend: string) => decide(backend).allowed };
+  };
 
-   server.setRequestHandler(ListResourcesRequestSchema, async (request) => {
-       logger.log("Received resources/list request - returning from cached map");
-       const allResources: Resource[] = [];
-       for (const [uri, connectedClient] of resourceToClientMap.entries()) {
-           // Simplified response
-           allResources.push({
-               uri: uri,
-               name: `[${connectedClient.name}] Resource (details omitted in list)`,
-               description: undefined,
-           });
-       }
-       logger.log(`Returning ${allResources.length} resources from map.`);
-       return {
-           resources: allResources,
-           nextCursor: undefined // Caching doesn't support pagination easily here
-       };
-   });
+  /** Backends with an entry in `reg` that this caller may not use, sorted. */
+  const hiddenBackendsOf = <T,>(reg: Registry<T>, allowed: (b: string) => boolean): string[] => {
+    const names = new Set<string>();
+    for (const byBackend of reg.values()) for (const b of byBackend.keys()) names.add(b);
+    return [...names].filter(b => !allowed(b)).sort();
+  };
 
-  server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
-    // This logic remains the same, using the map
-    const { uri } = request.params;
-    const clientForResource = resourceToClientMap.get(uri);
-
-    if (!clientForResource) {
-      throw new Error(`Unknown resource: ${uri}`);
+  /** The policy-filtered view of one registry, ordered by key for stable output. */
+  const visibleEntries = <T,>(reg: Registry<T>, allowed: (b: string) => boolean) => {
+    const out: T[] = [];
+    let hidden = 0;
+    for (const key of [...reg.keys()].sort()) {
+      const pick = pickAllowed(reg.get(key), allowed);
+      if (pick) out.push(pick.item); else hidden++;
     }
+    return { out, hidden };
+  };
 
+  const listAudit = (method: AccessMethod, a: { identity: CallerIdentity; sessionId?: string }, t0: number,
+      returned: number, hidden: number, hiddenBackends: string[]) => {
+    recordAccess({ method, identity: a.identity, sessionId: a.sessionId, ok: true, durationMs: Date.now() - t0, returned, hidden, hiddenBackends });
+    if (hiddenBackends.length) {
+      logger.log(`${method}: ${hidden} entr${hidden === 1 ? 'y' : 'ies'} from ${hiddenBackends.join(', ')} hidden by tool policy for ${a.identity.kind}:${a.identity.username}.`);
+    }
+  };
+
+  /**
+   * Resolve a resources/read or prompts/get target to the backend the caller is
+   * routed to, or throw -32602 (unknown and denied answer the same). Audits the
+   * refusal itself; the caller audits the forwarded outcome.
+   */
+  const resolveTarget = <T,>(reg: Registry<T>, method: AccessMethod, kind: string, key: string,
+      a: Awaited<ReturnType<typeof accessFor>>, t0: number, args?: unknown): { entry: Listed<T>; authz: AuthzDecision } => {
+    const byBackend = reg.get(key);
+    const entry = pickAllowed(byBackend, a.allowed);
+    if (entry) return { entry, authz: a.decide(entry.client.name) };
+    const message = `Unknown ${kind}: ${key}`;
+    // Denied: name the first backend that has it, and the rule that hid it.
+    const first = byBackend ? [...byBackend.keys()].sort()[0] : undefined;
+    const authz = first !== undefined ? a.decide(first) : undefined;
+    if (authz) logger.warn(`Denied ${method} '${key}' (${first}) for ${a.identity.kind}:${a.identity.username} -- ${authz.rule}: ${authz.reason}`);
+    recordAccess({ method, identity: a.identity, sessionId: a.sessionId, target: key, backend: first, ok: false, durationMs: Date.now() - t0,
+      errorCode: -32602, errorMessage: message, ...(authz ? { authz } : {}), arguments: args });
+    throw gatewayError(-32602, message);
+  };
+
+  /** Forward a read/get to its backend, auditing the outcome either way. */
+  const forwardAccess = async <R,>(method: AccessMethod, kind: string, key: string, entry: Listed<unknown>, authz: AuthzDecision,
+      a: Awaited<ReturnType<typeof accessFor>>, t0: number, send: () => Promise<R>, args?: unknown): Promise<R> => {
+    const backend = entry.client.name;
+    const base = { method, identity: a.identity, sessionId: a.sessionId, target: key, backend, authz, arguments: args };
     try {
-      return await clientForResource.client.request(
-        {
-          method: 'resources/read',
-          params: {
-            uri,
-            _meta: request.params._meta
-          }
-        },
-        ReadResourceResultSchema
-      );
+      const down = backendUnavailableError(backend);
+      if (down) throw down;
+      const result = await send();
+      recordAccess({ ...base, ok: true, durationMs: Date.now() - t0 });
+      return result;
     } catch (error: any) {
-      const errorMessage = `Error reading resource '${uri}' from backend server '${clientForResource.name}': ${stripMcpPrefix(error.message || 'An unknown error occurred')}`;
-      logger.error(errorMessage, error);
-      throw new Error(errorMessage);
+      const code = typeof error?.code === 'number' ? error.code : -32603;
+      const message = error?.code === BACKEND_UNAVAILABLE_CODE
+        ? error.message
+        : `Error ${method === 'prompts/get' ? 'getting' : 'reading'} ${kind} '${key}' from backend server '${backend}': ${stripMcpPrefix(error?.message || 'An unknown error occurred')}`;
+      recordAccess({ ...base, ok: false, durationMs: Date.now() - t0, errorCode: code, errorMessage: message });
+      if (error?.code === BACKEND_UNAVAILABLE_CODE) throw error;
+      logger.error(message);
+      throw gatewayError(code, message, error?.data);
     }
+  };
+
+  server.setRequestHandler(ListPromptsRequestSchema, async (_request, extra) => {
+    const t0 = Date.now();
+    const a = await accessFor(extra);
+    const { out, hidden } = visibleEntries(promptRegistry, a.allowed);
+    listAudit('prompts/list', a, t0, out.length, hidden, hiddenBackendsOf(promptRegistry, a.allowed));
+    // The backend's own entry: title, description, arguments, icons and _meta
+    // pass through. Every page was fetched at load time, so there is no cursor.
+    return { prompts: out };
   });
 
-  server.setRequestHandler(ListResourceTemplatesRequestSchema, async (request) => {
+  server.setRequestHandler(GetPromptRequestSchema, async (request, extra) => {
+    const t0 = Date.now();
+    const { name } = request.params;
+    const args = request.params.arguments || {};
+    const a = await accessFor(extra);
+    const { entry, authz } = resolveTarget(promptRegistry, 'prompts/get', 'prompt', name, a, t0, args);
+    return forwardAccess('prompts/get', 'prompt', name, entry, authz, a, t0, () => entry.client.client.request(
+      { method: 'prompts/get' as const, params: { name, arguments: args, ...(request.params._meta ? { _meta: request.params._meta } : {}) } },
+      GetPromptResultSchema,
+    ), args);
+  });
+
+  server.setRequestHandler(ListResourcesRequestSchema, async (_request, extra) => {
+    const t0 = Date.now();
+    const a = await accessFor(extra);
+    const { out, hidden } = visibleEntries(resourceRegistry, a.allowed);
+    listAudit('resources/list', a, t0, out.length, hidden, hiddenBackendsOf(resourceRegistry, a.allowed));
+    // The backend's own entry: name, title, description, mimeType, size,
+    // annotations and _meta pass through. All pages were fetched at load time.
+    return { resources: out };
+  });
+
+  server.setRequestHandler(ReadResourceRequestSchema, async (request, extra) => {
+    const t0 = Date.now();
+    const { uri } = request.params;
+    const a = await accessFor(extra);
+    const { entry, authz } = resolveTarget(resourceRegistry, 'resources/read', 'resource', uri, a, t0);
+    return forwardAccess('resources/read', 'resource', uri, entry, authz, a, t0, () => entry.client.client.request(
+      { method: 'resources/read', params: { uri, ...(request.params._meta ? { _meta: request.params._meta } : {}) } },
+      ReadResourceResultSchema,
+    ));
+  });
+
+  server.setRequestHandler(ListResourceTemplatesRequestSchema, async (request, extra) => {
+    const t0 = Date.now();
+    const a = await accessFor(extra);
     const allTemplates: ResourceTemplate[] = [];
+    const hiddenBackends: string[] = [];
 
-    // Iterate over the correct client list
+    // Fetched live, every page from every backend the caller may use; a backend
+    // they may not use is not asked at all. The client's cursor is not
+    // forwarded: it would be the gateway's (there is none, the answer is always
+    // one page), not any one backend's.
     for (const connectedClient of liveClients()) {
+      if (!a.allowed(connectedClient.name)) { hiddenBackends.push(connectedClient.name); continue; }
       try {
-        const result = await connectedClient.client.request(
-          {
-            method: 'resources/templates/list' as const,
-            params: {
-              cursor: request.params?.cursor,
-              _meta: request.params?._meta || {
-                progressToken: undefined
-              }
-            }
-          },
-          ListResourceTemplatesResultSchema
-        );
-
-        if (result.resourceTemplates) {
-          // Add explicit type for template parameter
-          const templatesWithSource = result.resourceTemplates.map((template: ResourceTemplate) => ({ // FIX: Ensure type is present
-            ...template,
-            name: `[${connectedClient.name}] ${template.name || ''}`,
-            description: template.description ? `[${connectedClient.name}] ${template.description}` : undefined
-          }));
-          allTemplates.push(...templatesWithSource);
-        }
+        const templates = await listAllPages<ResourceTemplate>(connectedClient, 'resources/templates/list',
+          ListResourceTemplatesResultSchema, 'resourceTemplates', request.params?._meta);
+        allTemplates.push(...templates.map((template: ResourceTemplate) => ({
+          ...template,
+          name: `[${connectedClient.name}] ${template.name || ''}`,
+          description: template.description ? `[${connectedClient.name}] ${template.description}` : undefined,
+        })));
       } catch (error: any) {
-        const isMethodNotFoundError = error?.name === 'McpError' && error?.code === -32601;
-
-        if (isMethodNotFoundError) {
+        if (isMethodNotFound(error)) {
           logger.warn(`Warning: Method 'resources/templates/list' not found on server ${connectedClient.name}. Proceeding without templates from this source.`);
         } else {
-          // Standardize error propagation for other errors
-          const errorMessage = `Error fetching resource templates from backend server '${connectedClient.name}': ${error.message || 'An unknown error occurred'}`;
-          logger.error(errorMessage, error); // Log the detailed error
-          // We are in a loop, so we might not want to throw and stop the whole process.
-          // Instead, we log the error and continue to try fetching from other clients.
-          // If we needed to inform the client that partial data occurred, we'd need a different strategy.
-          // For now, just logging and continuing. If *all* sources fail, the client gets an empty list.
+          // Log and carry on with the other backends; if all fail, the list is empty.
+          logger.error(`Error fetching resource templates from backend server '${connectedClient.name}': ${error?.message || 'An unknown error occurred'}`);
         }
       }
     }
 
-    return {
-      resourceTemplates: allTemplates,
-      nextCursor: request.params?.cursor
-    };
+    // `hidden` counts backends here: their templates were never fetched.
+    listAudit('resources/templates/list', a, t0, allTemplates.length, hiddenBackends.length, hiddenBackends.sort());
+    return { resourceTemplates: allTemplates };
   });
 
   return server;

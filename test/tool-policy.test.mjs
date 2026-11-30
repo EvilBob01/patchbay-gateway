@@ -130,5 +130,61 @@ await test('live file: absent -> allow, edit -> applies, invalid -> fail closed,
   assert.equal((await currentPolicy()).configured, false);
 });
 
+// --- backend-level decisions: resources, resource templates and prompts ----
+const okB = (p, identity, backend) => p.decideBackend({ identity, backend }).allowed;
+
+await test('decideBackend: no policy allows everyone, an invalid one nobody', async () => {
+  for (const id of [user('a'), STATIC, UNKNOWN, ANON]) assert.equal(okB(NO_POLICY, id, 'x'), true);
+  writeFileSync(POLICY, '{ not json');
+  const p = await currentPolicy();
+  assert.equal(okB(p, user('a'), 'x'), false);
+  assert.equal(p.decideBackend({ identity: user('a'), backend: 'x' }).rule, 'invalid-policy');
+  rmSync(POLICY);
+});
+
+await test('decideBackend: whole-backend allow grants, whole-backend deny hides', () => {
+  const p = compilePolicy({
+    default: { allow: ['*'] },
+    users: {
+      alice: { allow: ['forgejo/*'] },
+      bob: { allow: ['*'], deny: ['billing/*'] },
+      glob: { allow: ['web*/**'] },
+    },
+  });
+  assert.equal(okB(p, user('alice'), 'forgejo'), true);
+  assert.equal(okB(p, user('alice'), 'billing'), false);
+  assert.equal(p.decideBackend({ identity: user('alice'), backend: 'billing' }).reason, 'no whole-backend allow');
+  assert.equal(okB(p, user('bob'), 'forgejo'), true);
+  assert.equal(okB(p, user('bob'), 'billing'), false);
+  assert.equal(p.decideBackend({ identity: user('bob'), backend: 'billing' }).reason, 'matched whole-backend deny');
+  assert.equal(okB(p, user('glob'), 'web01'), true, '"**" is still whole-backend');
+  assert.equal(okB(p, user('glob'), 'db01'), false);
+  assert.equal(okB(p, user('carol'), 'anything'), true, 'default "*" covers every backend');
+  assert.equal(p.decideBackend({ identity: user('carol'), backend: 'x' }).rule, 'default');
+});
+
+await test('decideBackend: tool-level patterns neither grant nor take away a backend', () => {
+  const p = compilePolicy({
+    roles: { reader: { allow: ['*/read-command', '*/list-*'] } },
+    users: {
+      tooly: { role: 'reader' },
+      partial: { allow: ['*'], deny: ['alpha/run-command', '*-command/*x'] },
+    },
+  });
+  assert.equal(okB(p, user('tooly'), 'alpha'), false);
+  assert.equal(ok(p, user('tooly'), 'alpha', 'read-command'), true, 'the tool itself is still allowed');
+  assert.equal(okB(p, user('partial'), 'alpha'), true);
+  assert.equal(ok(p, user('partial'), 'alpha', 'run-command'), false);
+});
+
+await test('decideBackend: unknown fails closed; static and anonymous follow their rules', () => {
+  const p = compilePolicy({ default: { allow: ['open/*'] }, static: { allow: ['*'] } });
+  assert.equal(okB(p, UNKNOWN, 'open'), false);
+  assert.equal(p.decideBackend({ identity: UNKNOWN, backend: 'open' }).rule, 'unknown-identity');
+  assert.equal(okB(p, STATIC, 'secret'), true);
+  assert.equal(okB(p, ANON, 'open'), true);
+  assert.equal(okB(p, ANON, 'secret'), false);
+});
+
 rmSync(dir, { recursive: true, force: true });
 console.log(`\n${passed} passed`);

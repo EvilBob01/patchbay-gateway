@@ -103,8 +103,8 @@ ok(eq(axes('notssh', 'x'), ['untrustedContent', 'externalComm']), 'substring "ss
   T.clearSessionTrifecta(m);
   ok(eq(T.sessionAxes(m), []), 'isolation: clearSessionTrifecta drops state');
 }
-// Missing session id shares one strict bucket.
-ok(call(undefined, 'mail', 'read_email').allowed && call(undefined, 'hostA', 'read-command').allowed && !call(undefined, 'mail', 'send_email').allowed, 'no-session bucket is enforced too');
+// Missing state key: there is no shared bucket any more; calls with an axis fail closed.
+ok(!call(undefined, 'mail', 'read_email').allowed && !call(undefined, 'hostA', 'read-command').allowed, 'no state key fails closed (no shared bucket)');
 
 // --- configuration --------------------------------------------------------
 configure({ classify: { 'mail/*': { privateData: true } } });
@@ -188,6 +188,57 @@ configure({ allow: [{ identity: 'unknown', reason: 'should never match' }] });
   const s = fresh();
   call(s, 'mail', 'read_email', unknown); call(s, 'hostA', 'read-command', unknown);
   ok(!call(s, 'mail', 'send_email', unknown).allowed, 'override: identity rules never exempt an unresolved caller');
+}
+
+// --- State keys: no shared no-session bucket ---------------------------------
+{
+  const staticId = { kind: 'static', username: 'static', source: 'env' };
+  const anon = { kind: 'anonymous', username: 'anonymous', source: 'none' };
+  ok(T.trifectaStateKey('abc', user) === 'abc', 'key: the session id when there is one');
+  ok(T.trifectaStateKey('abc', unknown, true) === 'abc', 'key: the session id wins over single-user');
+  ok(T.trifectaStateKey(undefined, unknown, true) === T.STDIO_TRIFECTA_KEY, 'key: stdio single-user key without a session');
+  ok(T.trifectaStateKey(undefined, user) === 'identity:user:alice', 'key: a named user without a session');
+  ok(T.trifectaStateKey(undefined, staticId) === 'identity:static:static', 'key: the static credential without a session');
+  ok(T.trifectaStateKey(undefined, anon) === 'identity:anonymous:anonymous', 'key: auth disabled without a session');
+  ok(T.trifectaStateKey(undefined, unknown) === undefined, 'key: none for an unresolved caller without a session');
+  ok(T.trifectaStateKey('', user) === 'identity:user:alice', 'key: an empty session id is no session id');
+}
+configure(undefined); // enforce
+{
+  // Two users with no session no longer share one bucket: before, alice's
+  // untrusted read plus bob's private read blocked carol's send.
+  const ka = T.trifectaStateKey(undefined, user), kb = T.trifectaStateKey(undefined, other);
+  const carol = { kind: 'user', username: 'carol', source: 'users.json' };
+  const kc = T.trifectaStateKey(undefined, carol);
+  ok(call(ka, 'hostA', 'read-command', user).allowed, 'no-session: alice reads untrusted content');
+  ok(call(kb, 'mail', 'read_email', other).allowed, 'no-session: bob reads private data');
+  ok(call(kc, 'mail', 'send_email', carol).allowed, 'no-session: carol is not blocked by the others\' axes');
+  ok(eq(T.sessionAxes(ka), axes('hostA', 'read-command')) && eq(T.sessionAxes(kb), axes('mail', 'read_email')), 'no-session: per-identity axes are separate');
+  // The same identity still accumulates across its no-session requests.
+  call(ka, 'mail', 'read_email', user);
+  ok(!call(ka, 'mail', 'send_email', user).allowed, 'no-session: one identity\'s own requests still pool and block');
+}
+{
+  // No key at all: fail closed for anything with an axis, pass axis-free calls.
+  const d = call(undefined, 'mail', 'read_email', unknown);
+  ok(!d.allowed && d.detail?.blocked === true && d.detail?.reason === 'no-state-key', 'no key: a call with axes is refused (enforce)');
+  ok(/no session and no attributable identity/.test(d.message || ''), 'no key: the message says why');
+  ok(eq(T.sessionAxes(undefined), []), 'no key: nothing is recorded anywhere');
+  ok(axes('mail', 'list_folders').length === 0 && call(undefined, 'mail', 'list_folders', unknown).allowed, 'no key: an axis-free call passes');
+  configure({ mode: 'monitor' });
+  const m = call(undefined, 'mail', 'read_email', unknown);
+  ok(m.allowed && m.detail?.blocked === false, 'no key: monitor mode flags but allows');
+  configure({ mode: 'off' });
+  ok(call(undefined, 'mail', 'send_email', unknown).allowed && !call(undefined, 'mail', 'send_email', unknown).detail, 'no key: off mode is untouched');
+  configure(undefined);
+}
+{
+  // stdio keeps working: one fixed key, accumulating like a session.
+  const k = T.trifectaStateKey(undefined, unknown, true);
+  T.clearSessionTrifecta(k);
+  ok(call(k, 'mail', 'read_email', unknown).allowed, 'stdio: private read allowed');
+  ok(call(k, 'hostA', 'read-command', unknown).allowed, 'stdio: untrusted read allowed');
+  ok(!call(k, 'mail', 'send_email', unknown).allowed, 'stdio: the completing call is still blocked');
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
