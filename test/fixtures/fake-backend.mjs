@@ -34,6 +34,8 @@
 //   --prompts  serve prompts greet-<backend> (with an argument) and
 //            shared-prompt; prompts/get echoes the backend, name and arguments
 //   --templates  serve two resource templates, one per page
+// Always: a call whose `command` argument starts with "fail:" returns a result
+// flagged isError whose text is the rest of the command (audit errorText tests).
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, ListResourcesRequestSchema, ReadResourceRequestSchema,
@@ -151,6 +153,10 @@ server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
     }
     const { progressToken: _t, ...meta } = req.params._meta ?? {};
     return { content: [{ type: 'text', text: JSON.stringify({ backend: name, tool: 'long-task', meta, hadToken: token !== undefined }) }] };
+  }
+  const cmd = req.params.arguments?.command;
+  if (typeof cmd === 'string' && cmd.startsWith('fail:')) {
+    return { isError: true, content: [{ type: 'text', text: cmd.slice('fail:'.length) }] };
   }
   return echo(req);
 });

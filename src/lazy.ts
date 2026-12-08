@@ -30,8 +30,11 @@
 // caller may not use is never listed, counted, searched, described or activated.
 //
 // Activation is per MCP session (held by the per-session Server instance in
-// mcp-proxy.ts), never global, and lasts until the session ends.
-import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+// mcp-proxy.ts), never global, and lasts until the session ends. 2026-07-28
+// clients have no session: they are never offered activate and reach lazy
+// backends through the four gateway tools only (an activate they call by name
+// answers with modernActivateText and changes nothing).
+import type { Tool } from "@modelcontextprotocol/server";
 import type { TransportConfig } from './config.js';
 import type { ToolClass } from './policy.js';
 
@@ -172,6 +175,18 @@ export function activateText(backend: string, published: string[], separator: st
     published.map(n => `- ${n}`).join('\n') +
     `\n\nIf your client doesn't show them, run them with ${gatewayToolName('call_read', separator)} / ` +
     `${gatewayToolName('call_write', separator)} {"tool": "${backend}/<tool>", ...} instead.`;
+}
+
+/**
+ * The answer to an activate call from a 2026-07-28 client: such clients have
+ * no session to load tools into, so they reach a lazy backend through the
+ * gateway tools only. Lists the backend tools the caller may use.
+ */
+export function modernActivateText(backend: string, tools: string[], separator: string): string {
+  return `${backend} has ${plural(tools.length, 'tool')} you may use. This connection does not load them into your tool list; ` +
+    `run them with ${gatewayToolName('call_read', separator)} / ${gatewayToolName('call_write', separator)} ` +
+    `{"tool": "${backend}/<tool>", "arguments": {...}}, and see each one's arguments with ${gatewayToolName('describe_tool', separator)}:\n` +
+    tools.map(t => `- ${backend}/${t}`).join('\n');
 }
 
 /** One search hit, as returned to the model. */

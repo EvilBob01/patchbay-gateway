@@ -13,10 +13,11 @@
 // the call that would complete the set -- is Open Edison's. None of its code is
 // used here (it is GPL-3.0); this is an independent implementation.
 //
-// Enforcement point: mcp-proxy.ts calls checkTrifecta() after a tools/call has
-// resolved to a backend tool and BEFORE anything is forwarded, so a blocked call
-// never reaches the backend. State is keyed by MCP transport session id (the
-// same key as caller identity) and dropped in sse.ts's disposeSession().
+// Enforcement point: toolCall.ts calls checkTrifecta() (through the instance's
+// trifectaCheck, mcp-proxy.ts) after a tools/call has resolved to a backend
+// tool and BEFORE anything is forwarded, so a blocked call never reaches the
+// backend. State is keyed by MCP transport session id (the
+// same key as caller identity) and dropped in mcpTransport.ts's disposeSession().
 //
 // Ordering: authorization (policy.ts) decides whether this caller may use a
 // tool at all; this check then decides whether this *session* may use it now.
@@ -178,6 +179,30 @@ export interface TrifectaConfig {
   backendKinds: Record<string, BackendKind>;
   classify: { pattern: Pattern; axes: PartialClassification }[];
   allow: AllowRule[];
+  /** 2026-07-28 (stateless) clients: see modernTrifectaKey and checkTrifecta's `window`. */
+  modern: ModernTrifectaConfig;
+}
+
+/**
+ * The "trifecta.modern" section. A 2026-07-28 client has no session, so its
+ * state is kept per identity and forgotten after `idleMinutes` without a
+ * classified call (a sliding window; an admin can also reset it).
+ */
+export interface ModernTrifectaConfig {
+  /** Unset: follow the top-level mode. Never stricter than it (effectiveModernMode). */
+  mode?: TrifectaMode;
+  idleMinutes: number;
+}
+
+/** Default idle window: the same as a 2025-era session's idle timeout (MCP_SESSION_IDLE_MINUTES default). */
+export const DEFAULT_MODERN_IDLE_MINUTES = 30;
+export const MAX_MODERN_IDLE_MINUTES = 1440;
+
+/** The mode for 2026-07-28 clients: trifecta.modern.mode, capped by the top-level mode (off < monitor < enforce). */
+export function effectiveModernMode(cfg: TrifectaConfig): TrifectaMode {
+  const rank: Record<TrifectaMode, number> = { off: 0, monitor: 1, enforce: 2 };
+  const own = cfg.modern.mode ?? cfg.mode;
+  return rank[own] <= rank[cfg.mode] ? own : cfg.mode;
 }
 
 const KINDS: readonly BackendKind[] = ['ssh-mcp', 'imap-mcp', 'catalog', 'context7', 'unknown'];
@@ -225,11 +250,27 @@ const merge = (base: Classification, over?: PartialClassification): Classificati
  * readable message on anything malformed. undefined means the built-in defaults.
  */
 export function compileTrifecta(raw: unknown): TrifectaConfig {
-  const cfg: TrifectaConfig = { mode: 'enforce', unknown: UNKNOWN_DEFAULT, backendKinds: {}, classify: [], allow: [] };
+  const cfg: TrifectaConfig = { mode: 'enforce', unknown: UNKNOWN_DEFAULT, backendKinds: {}, classify: [], allow: [],
+    modern: { idleMinutes: DEFAULT_MODERN_IDLE_MINUTES } };
   if (raw === undefined) return cfg;
   if (!isPlainObject(raw)) throw new Error('trifecta: must be an object');
   for (const k of Object.keys(raw)) {
-    if (!['mode', 'unknown', 'backendKinds', 'classify', 'allow'].includes(k)) throw new Error(`trifecta: unknown key "${k}"`);
+    if (!['mode', 'unknown', 'backendKinds', 'classify', 'allow', 'modern'].includes(k)) throw new Error(`trifecta: unknown key "${k}"`);
+  }
+  if (raw.modern !== undefined) {
+    const m = raw.modern;
+    if (!isPlainObject(m)) throw new Error('trifecta.modern: must be an object');
+    for (const k of Object.keys(m)) if (!['mode', 'idleMinutes'].includes(k)) throw new Error(`trifecta.modern: unknown key "${k}"`);
+    if (m.mode !== undefined) {
+      if (!isMode(m.mode)) throw new Error('trifecta.modern.mode: must be "enforce", "monitor" or "off"');
+      cfg.modern.mode = m.mode;
+    }
+    if (m.idleMinutes !== undefined) {
+      if (!Number.isInteger(m.idleMinutes) || (m.idleMinutes as number) < 1 || (m.idleMinutes as number) > MAX_MODERN_IDLE_MINUTES) {
+        throw new Error(`trifecta.modern.idleMinutes: must be a whole number of minutes, 1 to ${MAX_MODERN_IDLE_MINUTES}`);
+      }
+      cfg.modern.idleMinutes = m.idleMinutes as number;
+    }
   }
   if (raw.mode !== undefined) {
     if (!isMode(raw.mode)) throw new Error('trifecta.mode: must be "enforce", "monitor" or "off"');
@@ -273,7 +314,7 @@ export function compileTrifecta(raw: unknown): TrifectaConfig {
 export const DEFAULT_TRIFECTA: Readonly<TrifectaConfig> = Object.freeze(compileTrifecta(undefined));
 
 // The live backend set, for recognising a backend's kind from its command
-// line. Refreshed by mcp-proxy.ts at startup and on every reload.
+// line. Refreshed by backends.ts at startup and on every reload.
 let backendConfigs: Record<string, TransportConfig> = {};
 let separator = '__';
 
@@ -331,6 +372,10 @@ export const axesOf = (c: Classification): Axis[] => AXES.filter(a => c[a]);
 interface SessionTrifecta {
   /** axis -> the first tool key that gave this session that axis (for the error message). */
   touched: Map<Axis, string>;
+  /** Windowed (2026-07-28) state only: when this key last made a classified call. */
+  lastSeen?: number;
+  /** Windowed state only: the window it was last checked with, for the sweep and the admin view. */
+  idleMs?: number;
 }
 const sessions = new Map<string, SessionTrifecta>();
 
@@ -360,6 +405,19 @@ export function trifectaStateKey(
   if (identity.kind === 'user' || identity.kind === 'static' || identity.kind === 'anonymous') {
     return `identity:${identity.kind}:${identity.username}`;
   }
+  return undefined;
+}
+
+/**
+ * The trifecta state key for a 2026-07-28 (stateless) request: there is no
+ * session, so state is the caller's, keyed by identity, with a sliding idle
+ * window (checkTrifecta `window`). The `modern:` prefix keeps these apart
+ * from session ids and the legacy identity keys. Undefined for anyone else:
+ * an unknown caller then fails closed. Anonymous callers (authentication
+ * off) are not checked at all on this path (mcp-proxy.ts), by decision.
+ */
+export function modernTrifectaKey(identity: CallerIdentity): string | undefined {
+  if (identity.kind === 'user' || identity.kind === 'static') return `modern:${identity.kind}:${identity.username}`;
   return undefined;
 }
 
@@ -413,6 +471,11 @@ function findOverride(cfg: TrifectaConfig, identity: CallerIdentity, backend: st
  * it succeeds. A backend that errors may still have returned content (in the
  * error text), and a policy that only counted successes could be stepped around
  * by a call engineered to fail.
+ *
+ * `window` (2026-07-28 callers, keyed per identity): the state is forgotten
+ * once the key has made no classified call for `idleMs`, and `mode` replaces
+ * the top-level mode (effectiveModernMode). Every classified call, allowed or
+ * not, restarts the window.
  */
 export function checkTrifecta(
   stateKey: string | undefined,
@@ -420,8 +483,9 @@ export function checkTrifecta(
   backend: string,
   toolName: string,
   cfg: TrifectaConfig = DEFAULT_TRIFECTA,
+  window?: { idleMs: number; mode: TrifectaMode; now?: number },
 ): TrifectaDecision {
-  const mode = cfg.mode;
+  const mode = window ? window.mode : cfg.mode;
   if (mode === 'off') return { allowed: true };
 
   const toolKey = `${backend}${separator}${toolName}`;
@@ -453,6 +517,19 @@ export function checkTrifecta(
   const sid = stateKey;
 
   let state = sessions.get(sid);
+  if (window) {
+    const now = window.now ?? Date.now();
+    if (state?.lastSeen !== undefined && now - state.lastSeen > window.idleMs) {
+      sessions.delete(sid);
+      state = undefined;
+    }
+    if (toolAxes.length) {
+      if (!state) { state = { touched: new Map() }; sessions.set(sid, state); }
+      state.lastSeen = now;
+      state.idleMs = window.idleMs;
+      startWindowSweep();
+    }
+  }
   const have = AXES.filter(a => state?.touched.has(a));
   const wouldHave = new Set<Axis>([...have, ...toolAxes]);
 
@@ -495,7 +572,9 @@ export function checkTrifecta(
       `prompt-injected into exfiltrating data. Nothing was sent to the backend. A gateway ` +
       `admin can reclassify this tool in the trifecta section of tool_policy.json or add ` +
       `an allow rule for it.`
-    : blockMessage(toolKey, have, toolAxes, completing, sources);
+    : window
+      ? windowedBlockMessage(toolKey, have, toolAxes, completing, sources, Math.round(window.idleMs / 60_000))
+      : blockMessage(toolKey, have, toolAxes, completing, sources);
 
   if (mode === 'monitor') {
     record();
@@ -521,6 +600,75 @@ function blockMessage(
     `complete that set. Nothing was sent to the backend. Other calls in this session ` +
     `still work; to make this call, do it in a new session that has not read untrusted ` +
     `content or private data, or ask a gateway admin for an audited override.`;
+}
+
+/** blockMessage for a 2026-07-28 caller: there is no session, only the caller's last `idleMinutes`. */
+function windowedBlockMessage(
+  toolKey: string, have: Axis[], toolAxes: Axis[], completing: Axis[], sources: Partial<Record<Axis, string>>, idleMinutes: number,
+): string {
+  const already = have.map(a => `${AXIS_PHRASE[a]} (via ${sources[a]})`).join(' and ');
+  const adds = completing.length
+    ? `would ${completing.map(a => AXIS_PHRASE[a]).join(' and ')}`
+    : `would ${toolAxes.map(a => AXIS_PHRASE[a]).join(' and ')} while all three are already held (an earlier call was let through by an override or monitor mode)`;
+  return `Blocked by the gateway's lethal-trifecta policy: "${toolKey}" ${adds}, ` +
+    `and this caller has recently used tools that ${already}. A caller that can read private ` +
+    `data, read untrusted content and communicate externally can be prompt-injected into ` +
+    `exfiltrating data, so the gateway refuses the call that would complete that set. Nothing ` +
+    `was sent to the backend. This client protocol (2026-07-28) has no sessions, so the gateway ` +
+    `tracks this per caller: it clears after ${idleMinutes} minute(s) with no such call, or when ` +
+    `a gateway admin resets it; an admin can also add an audited override.`;
+}
+
+// --- 2026-07-28 state: idle sweep and admin view ----------------------------
+
+let sweepTimer: NodeJS.Timeout | undefined;
+const WINDOW_SWEEP_MS = 5 * 60 * 1000;
+
+/** Forget windowed state whose window has passed (memory bound; checkTrifecta also expires on use). */
+export function sweepWindowedTrifecta(now: number = Date.now()): number {
+  let n = 0;
+  for (const [key, s] of sessions) {
+    if (s.lastSeen !== undefined && s.idleMs !== undefined && now - s.lastSeen > s.idleMs) { sessions.delete(key); n++; }
+  }
+  return n;
+}
+
+function startWindowSweep(): void {
+  if (sweepTimer) return;
+  sweepTimer = setInterval(() => sweepWindowedTrifecta(), WINDOW_SWEEP_MS);
+  sweepTimer.unref?.();
+}
+
+/** One 2026-07-28 caller's trifecta state, for the admin API. */
+export interface WindowedTrifectaState {
+  key: string;
+  axes: { axis: Axis; via: string }[];
+  lastSeen: string;
+  expiresAt: string;
+}
+
+/** Every live 2026-07-28 (windowed) state, newest first. Expired entries are not shown. */
+export function listWindowedTrifecta(now: number = Date.now()): WindowedTrifectaState[] {
+  const out: (WindowedTrifectaState & { t: number })[] = [];
+  for (const [key, s] of sessions) {
+    if (s.lastSeen === undefined || s.idleMs === undefined || now - s.lastSeen > s.idleMs) continue;
+    out.push({
+      key, t: s.lastSeen,
+      axes: AXES.filter(a => s.touched.has(a)).map(a => ({ axis: a, via: s.touched.get(a)! })),
+      lastSeen: new Date(s.lastSeen).toISOString(),
+      expiresAt: new Date(s.lastSeen + s.idleMs).toISOString(),
+    });
+  }
+  return out.sort((a, b) => b.t - a.t).map(({ t: _t, ...rest }) => rest);
+}
+
+/** Admin reset of one 2026-07-28 caller's state. Only `modern:` keys; returns the axes it held, or undefined. */
+export function resetWindowedTrifecta(key: string): Axis[] | undefined {
+  if (!key.startsWith('modern:')) return undefined;
+  const s = sessions.get(key);
+  if (!s) return undefined;
+  sessions.delete(key);
+  return AXES.filter(a => s.touched.has(a));
 }
 
 /**

@@ -74,7 +74,7 @@ export const UNKNOWN_IDENTITY: Readonly<CallerIdentity> = Object.freeze({
 /**
  * Resolve an already-authenticated credential to a CallerIdentity.
  *
- * Order matters. Per-user tokens are ALSO present in the merged env Set (sse.ts
+ * Order matters. Per-user tokens are ALSO present in the merged env Set (httpAuth.ts
  * add()s them in so that creating or revoking a user takes effect without a
  * restart), so users.json has to be consulted first -- otherwise every per-user
  * token would resolve to the shared static identity.

@@ -47,6 +47,13 @@ export type TransportConfig = (TransportConfigStdio | TransportConfigSSE | Trans
   required?: boolean,
   /** Periodic MCP-level health probes for this backend (backendHealth.ts). Default: true. */
   probe?: boolean,
+  /**
+   * Protocol negotiation with this backend (client.ts): "auto" probes with
+   * server/discover and falls back to the 2025-era initialize; "legacy" skips
+   * the probe. Default: PATCHBAY_BACKEND_PROTOCOL, else "auto". SSE backends
+   * are always "legacy".
+   */
+  protocol?: 'auto' | 'legacy',
 };
 
 /** A boolean config field written as true/false or "true"/"false"; undefined when absent or unreadable. */

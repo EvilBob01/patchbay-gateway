@@ -136,6 +136,22 @@
                 <p id="tool-policy-status" class="status-message"></p>
             </div>
             <hr>
+            <div id="trifecta-area">
+                <h3>Lethal trifecta: newer clients</h3>
+                <p>Clients on the newer MCP protocol (2026-07-28) have no sessions, so the gateway
+                   remembers, per user, which of the three risky things (private data, untrusted
+                   content, sending data out) they did recently. A user's memory clears after the
+                   idle window below with no such call, or when you reset it here. Older clients
+                   are tracked per session, as before. Callers without a credential (authentication
+                   off) are not checked on the newer protocol.</p>
+                <label for="trifecta-idle-minutes">Idle window (minutes):</label>
+                <input type="number" id="trifecta-idle-minutes" min="1" max="1440" step="1" style="width: 6em;">
+                <button id="save-trifecta-window-button" type="button">Save window</button>
+                <button id="refresh-trifecta-button" type="button">Refresh</button>
+                <p id="trifecta-status" class="status-message"></p>
+                <div id="trifecta-states"></div>
+            </div>
+            <hr>
             <div id="config-gen-area">
                 <h3>Generate Claude Desktop config</h3>
                 <p>Click <strong>Copy Desktop Config</strong> on any user above to build a
@@ -577,6 +593,7 @@ OR
     <script src="wizard.js"></script>
     <script src="import.js"></script>
     <script src="tool-pins.js"></script>
+    <script src="trifecta.js"></script>
     <!-- Load main script last -->
     <script src="script.js"></script>
 </body>

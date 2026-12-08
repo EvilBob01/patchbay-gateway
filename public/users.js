@@ -307,7 +307,7 @@ async function saveToolPolicy() {
 }
 
 async function loadUserListAndPolicy() {
-    await Promise.all([fetchUserList(), loadToolPolicy()]);
+    await Promise.all([fetchUserList(), loadToolPolicy(), window.loadTrifecta?.()]);
 }
 
 document.getElementById('save-tool-policy-button')?.addEventListener('click', saveToolPolicy);

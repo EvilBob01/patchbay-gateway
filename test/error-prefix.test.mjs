@@ -114,7 +114,8 @@ test('-32602 lazy meta-tool argument error', async () => {
 test('helpers: a forwarded backend McpError loses only its own leading prefix', async () => {
   const BUILD = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'build');
   const { gatewayError, bareError, stripMcpPrefix } = await import(pathToFileURL(path.join(BUILD, 'mcpErrors.js')).href);
-  const { McpError } = await import('@modelcontextprotocol/sdk/types.js');
+  // The gateway's errors are SDK 2.x ProtocolErrors (McpError in v1).
+  const { ProtocolError: McpError } = await import('@modelcontextprotocol/server');
   assert.equal(stripMcpPrefix('MCP error -32602: bad'), 'bad');
   assert.equal(stripMcpPrefix('MCP error -32602: bad', -32602), 'bad');
   assert.equal(stripMcpPrefix('MCP error -32602: bad', -1), 'MCP error -32602: bad');

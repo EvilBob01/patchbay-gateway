@@ -1,5 +1,141 @@
 # Changelog
 
+## 1.3.0 (2026-12-08)
+
+### Added
+
+- **The audit log says why a backend call failed.** When a backend returns a
+  result flagged `isError` (ssh-mcp's refused commands, failed commands), the
+  audit line now carries `errorText`: the backend's message, cut to 300
+  characters, with likely secrets masked. Before, such a failure was recorded
+  only as `"backend returned isError"` and the reason was lost, because
+  neither the audit log nor the console log kept result content. Turn it off
+  with `MCP_AUDIT_ERROR_TEXT=false`. See docs/configuration.md, "Audit log".
+
+- **MCP 2026-07-28 clients are served, statelessly, next to 2025-era ones.**
+  The gateway now runs on the MCP TypeScript SDK 2.4 in dual-era mode. A client
+  that negotiates the 2026-07-28 protocol (SDK 2.x clients in `auto` or pinned
+  mode, `mcp-remote --protocol auto`, Claude Code's probing HTTP entries) gets
+  it on `/mcp`: no session, the caller resolved from the credential on every
+  request, `server/discover`, `subscriptions/listen` for tool-list changes,
+  `cacheScope: "private"` on every list. 2025-era clients (`initialize`,
+  `Mcp-Session-Id`) and `/sse` keep today's session path unchanged.
+  Authorization, tool pins, collapse, audit and rate limits are the same code
+  on both paths. Differences on the 2026 path:
+  - Lazy backends are reached only through `search_tools`, `describe_tool`,
+    `call_read` and `call_write`; there is no session to activate into, so no
+    `<backend>__activate` tool is listed.
+  - The lethal trifecta is tracked **per user** with a sliding idle window
+    (default 30 minutes; settable in the admin UI or as
+    `trifecta.modern.idleMinutes` in `tool_policy.json`), in enforce mode by
+    default. New admin endpoints show and reset a user's state (audited:
+    `trifecta-reset`). Anonymous callers (authentication off) are not checked
+    on this path. See TRIFECTA.md.
+  - Rate limits key anonymous callers by client IP.
+  - `GET`/`DELETE /mcp` from a 2026-07-28 client answer 405.
+- **Backends are asked which protocol they speak.** The gateway probes each
+  backend (`server/discover`, falling back to `initialize`) and talks
+  2026-07-28 to those that support it; SDK 1.x backends such as ssh-mcp stay
+  2025-era. The verdict is cached per backend. `"protocol": "legacy"` on a
+  backend in `mcp_server.json`, or `PATCHBAY_BACKEND_PROTOCOL=legacy`, skips the
+  probe.
+- Audit lines (tools/call, resources/prompts, rate-limit) carry `era`
+  (`legacy` or `modern`).
+
+### Known limits
+
+- A 2026-07-28 backend that asks for more input mid-call (multi-round-trip
+  elicitation) gets a clear error (-32603, "the gateway does not relay
+  multi-round-trip requests yet"); relaying it is follow-up work.
+
+### Security
+
+- **Creating the first credential now switches MCP authentication on at once.**
+  A gateway started with no `ALLOWED_TOKENS`, `ALLOWED_KEYS` or users is open
+  (as documented). It used to stay open after an admin created the first user
+  in the admin UI, until a restart. Now `/sse` and `/mcp` refuse anonymous
+  callers from that moment, and MCP sessions opened anonymously before it are
+  closed. Revoking that user again does not reopen the gateway until a restart.
+  Gateways started with a credential (both installers create one) were not
+  affected.
+- **The installer ZIP no longer writes unchecked request headers into the
+  client's config.** Its gateway URL was built from `Host` and
+  `X-Forwarded-Proto` as sent. Both are now validated (a plain `host[:port]`;
+  `http` or `https`) and a bad value gets 400. New optional setting
+  `PATCHBAY_PUBLIC_URL` fixes the URL outright (see configuration.md). Existing
+  installs need no change.
+- **Request bodies are parsed only after the caller is checked.** The JSON and
+  form parsers used to run on every request, before authentication, so any
+  caller could make the gateway parse up to 100 KB of JSON. Now `/mcp` reads
+  the body only after the credential check and the HTTP rate limit, and
+  `/message` only after its session id and the rate limit; an unauthenticated
+  POST gets 401 with its body unread. Admin bodies are parsed only under
+  `/admin`, and only for the login or a logged-in admin session.
+
+### Behaviour changes
+
+- **MCP request bodies up to 4 MiB** (was 100 KB, which made large tool
+  arguments such as file uploads fail with 413). New optional
+  `PATCHBAY_MCP_MAX_BODY_MB` (default `4`, the MCP SDK's own default) sets the
+  limit for `/mcp` and `/message`, both protocol eras; the SDK handlers get the
+  same value. Over the limit: HTTP 413 with a JSON-RPC error (`-32000`,
+  `Payload Too Large: …`). Malformed JSON from an authenticated caller: 400
+  with a JSON-RPC parse error (`-32700`) instead of Express's HTML error page.
+  Both carry `"id": null`, as does a 429 from the HTTP rate limit, which now
+  runs before the body (and its id) is read. Admin bodies keep the 100 KB limit.
+
+### Fixes
+
+- **Health probes no longer mark 2026-07-28 backends down.** That protocol
+  removed `ping`, so every probe of a backend spoken to as 2026-07-28 failed and
+  the backend was reconnected in a loop. Such connections are now probed with
+  `tools/list`, like backends that answer `ping` with "method not found"; the
+  same goes for the check after a failed call to an HTTP backend.
+- The admin UI's live updates work in several tabs of one login. A second tab
+  used to replace the first tab's stream, and closing either tab dropped it, so
+  install-runner output could go nowhere while another tab was still open.
+- The admin login throttle forgets client IPs whose window has passed even if
+  they never return (swept every `ADMIN_LOGIN_WINDOW_MINUTES`), and holds at
+  most 10,000 IPs. Blocking is unchanged: `ADMIN_LOGIN_MAX_ATTEMPTS` failures
+  per IP per window, then 429 with `Retry-After`.
+- Tool-call retries and backend probes go by the error's kind, not its wording.
+  A refused or reset connection to an HTTP backend (Node reports "fetch
+  failed") matched none of the old keywords, so it was neither retried nor
+  probed; now a read tool is retried and the backend is probed, then marked
+  down and reconnected if it does not answer. A backend's own error whose text
+  happens to say "not found", "404", "timed out", "EOF" or "tls" is no longer
+  taken for a lost connection: read tools are not re-run for it, HTTP backends
+  are not probed after it, and the caller gets the backend's error as it is.
+
+### Internal
+
+- Dependencies: `@modelcontextprotocol/server`, `client`, `server-legacy` 2.4.0
+  and `node` 2.1.2. `@modelcontextprotocol/sdk` 1.32.2 is now a development
+  dependency only, for test fixtures and the demo scripts that play 2025-era
+  backends and clients. A production install (`npm ci --omit=dev`) no longer
+  includes it, so a backend script of your own that imported it from the
+  gateway's `node_modules` needs its own install.
+- The bundled `catalog-server` is ported to SDK 2.x and no longer imports
+  `zod/v3`. Both tool definitions go out exactly as before, so tool pins do not
+  change and nothing needs re-approval. It still speaks the 2025-era protocol
+  (a 2026-07-28 tool listing would drop the `execution` field). Tool results,
+  environment variables and the requests file are unchanged; only malformed
+  requests differ (a call without a valid name or arguments object answers
+  `-32602`, was `-32603`).
+
+- `src/sse.ts` (2,160 lines) is split into `mcpTransport.ts`, `httpAuth.ts`, `httpRateLimit.ts`, `adminApi.ts`, `adminCatalog.ts`, `adminInstallRunner.ts` and `clientInstaller.ts`, with no behaviour change; `sse.ts` is now only the entry point.
+- `src/mcp-proxy.ts` (2,160 lines) is split the same way: backend state into
+  `backends.ts` and `toolViews.ts`, the request handlers into `toolHandlers.ts`,
+  `toolCall.ts`, `lazyTools.ts`, `toolLookup.ts` and `resourcesPrompts.ts`,
+  driven by one per-instance context (`instanceContext.ts`). `mcp-proxy.ts`
+  keeps `createServer` and `buildServerInstance`. No behaviour change; the
+  per-transport retry settings are now one lookup.
+- Removed the `GET /admin` and `GET /admin/` redirects to `/admin/index.html`.
+  The static handler mounted before them has always answered both (`/admin` →
+  301 `/admin/`, which serves the login page), so they never ran. No behaviour
+  change.
+- `src/client.ts`: backends get their stdio / SSE / Streamable HTTP transport from one factory (`createTransport`) and connect through one step, for first connects and reconnects alike, so auth headers and the stdio environment can no longer drift between the two. No behaviour change.
+
 ## 1.2.1 (2026-11-30)
 
 ### Security

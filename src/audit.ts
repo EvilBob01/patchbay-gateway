@@ -28,6 +28,7 @@ import type { AuthzDecision } from './policy.js';
 import type { RateLimitScope } from './ratelimit.js';
 import type { PinEvent } from './toolPins.js';
 import type { BackendTransition } from './backendHealth.js';
+import { maskSecretsInText } from './configSecrets.js';
 
 const AUDIT_DIR = pathDefault('MCP_AUDIT_DIR', '/var/log/patchbay-gateway/audit', '/var/log/mcp-gateway-audit');
 const ENABLED = process.env.MCP_AUDIT_DISABLE !== 'true';
@@ -41,6 +42,11 @@ export interface ToolCallAuditEntry {
   identity: CallerIdentity;
   /** MCP transport session id the call arrived on, if resolvable. */
   sessionId?: string;
+  /**
+   * Protocol era of the request: 'legacy' (2025-era session protocol) or
+   * 'modern' (2026-07-28, stateless; sessionId is then null). Default legacy.
+   */
+  era?: 'legacy' | 'modern';
   /** Tool name as the client asked for it (post-override exposed name). */
   tool: string;
   /** Internal qualified key (server + separator + tool), when resolved. */
@@ -51,6 +57,12 @@ export interface ToolCallAuditEntry {
   durationMs: number;
   errorCode?: number | string;
   errorMessage?: string;
+  /**
+   * What the backend said when it returned a result flagged isError: its text
+   * content, secrets masked, cut to ERROR_TEXT_MAX characters (see
+   * auditErrorText). Absent with MCP_AUDIT_ERROR_TEXT=false.
+   */
+  errorText?: string;
   /**
    * Authorization outcome, once the call resolved to a tool. A denied call is
    * recorded like any other, with decision 'deny' and the rule that decided,
@@ -132,6 +144,35 @@ async function pruneOldFiles(): Promise<void> {
 
 let lastPrune = 0;
 
+/** Longest errorText recorded, in characters (an ellipsis marks a cut). */
+export const ERROR_TEXT_MAX = 300;
+
+/**
+ * The audit errorText for a tool result flagged isError: its text content
+ * joined, whitespace collapsed, likely secrets masked (maskSecretsInText),
+ * cut to ERROR_TEXT_MAX. Without it, an in-band failure is recorded only as
+ * "backend returned isError" and the reason is lost (the gateway's console log
+ * does not carry result content either). Undefined when there is no text, or
+ * when MCP_AUDIT_ERROR_TEXT=false (read per call, so it applies at once).
+ */
+export function auditErrorText(result: unknown): string | undefined {
+  if (process.env.MCP_AUDIT_ERROR_TEXT === 'false') return undefined;
+  const content = (result as any)?.content;
+  if (!Array.isArray(content)) return undefined;
+  const raw = content
+    .filter((c: any) => c && c.type === 'text' && typeof c.text === 'string')
+    .map((c: any) => c.text)
+    .join(' ')
+    // Mask before cutting, on a bounded prefix: a secret straddling the cut
+    // must not survive half-masked, and a huge result must not cost much.
+    .slice(0, ERROR_TEXT_MAX * 4)
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!raw) return undefined;
+  const masked = maskSecretsInText(raw);
+  return masked.length > ERROR_TEXT_MAX ? `${masked.slice(0, ERROR_TEXT_MAX - 1)}…` : masked;
+}
+
 /**
  * Record one tools/call. Fire-and-forget: never awaited by the request path and
  * never throws into it.
@@ -148,6 +189,7 @@ export function recordToolCall(entry: ToolCallAuditEntry): void {
     identitySource: entry.identity.source,
     ...(entry.identity.tier ? { tier: entry.identity.tier } : {}),
     sessionId: entry.sessionId ?? null,
+    era: entry.era ?? 'legacy',
     tool: entry.tool,
     toolKey: entry.toolKey ?? null,
     backend: entry.backend ?? null,
@@ -156,6 +198,7 @@ export function recordToolCall(entry: ToolCallAuditEntry): void {
     durationMs: entry.durationMs,
     ...(entry.errorCode !== undefined ? { errorCode: entry.errorCode } : {}),
     ...(entry.errorMessage ? { errorMessage: entry.errorMessage } : {}),
+    ...(entry.errorText ? { errorText: entry.errorText } : {}),
     ...(entry.trifecta ? { trifecta: entry.trifecta } : {}),
     ...(entry.via ? { via: entry.via } : {}),
     ...(entry.meta ? { meta: entry.meta } : {}),
@@ -176,6 +219,11 @@ export interface AccessAuditEntry {
   method: AccessMethod;
   identity: CallerIdentity;
   sessionId?: string;
+  /**
+   * Protocol era of the request: 'legacy' (2025-era session protocol) or
+   * 'modern' (2026-07-28, stateless; sessionId is then null). Default legacy.
+   */
+  era?: 'legacy' | 'modern';
   /** resources/read and prompts/get: the backend it routed to, once resolved. */
   backend?: string;
   /** resources/read: the URI. prompts/get: the prompt name. */
@@ -211,6 +259,7 @@ export function recordAccess(entry: AccessAuditEntry): void {
     identitySource: entry.identity.source,
     ...(entry.identity.tier ? { tier: entry.identity.tier } : {}),
     sessionId: entry.sessionId ?? null,
+    era: entry.era ?? 'legacy',
     ...(entry.target !== undefined ? { target: entry.target } : {}),
     backend: entry.backend ?? null,
     ok: entry.ok,
@@ -243,6 +292,11 @@ function appendLine(line: string): void {
 export interface RateLimitAuditEntry {
   identity: CallerIdentity;
   sessionId?: string;
+  /**
+   * Protocol era of the request: 'legacy' (2025-era session protocol) or
+   * 'modern' (2026-07-28, stateless; sessionId is then null). Default legacy.
+   */
+  era?: 'legacy' | 'modern';
   scope: RateLimitScope;
   /** Bucket key the request was charged to. */
   key: string;
@@ -274,6 +328,7 @@ function writeRateLimitLine(entry: RateLimitAuditEntry, suppressed: number): voi
     identitySource: entry.identity.source,
     ...(entry.identity.tier ? { tier: entry.identity.tier } : {}),
     sessionId: entry.sessionId ?? null,
+    era: entry.era ?? 'legacy',
     scope: entry.scope,
     ...(entry.tool ? { tool: entry.tool } : {}),
     ...(entry.method ? { method: entry.method, path: entry.path } : {}),
@@ -304,6 +359,18 @@ export function recordRateLimit(entry: RateLimitAuditEntry, now: number = Date.n
  * rejected, removed, or pinned on first sight. Rare by construction (one line
  * per definition change), so not coalesced. Never throws.
  */
+/** An admin cleared one 2026-07-28 caller's lethal-trifecta state (POST /admin/trifecta/reset). */
+export function recordTrifectaReset(e: { admin: string; key: string; axes: string[] }): void {
+  if (!ENABLED) return;
+  appendLine(JSON.stringify({
+    ts: new Date().toISOString(),
+    event: 'trifecta-reset',
+    admin: e.admin,
+    key: e.key,
+    axes: e.axes,
+  }) + '\n');
+}
+
 export function recordToolPinEvent(e: PinEvent): void {
   if (!ENABLED) return;
   appendLine(JSON.stringify({

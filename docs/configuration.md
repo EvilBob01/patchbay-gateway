@@ -59,7 +59,10 @@ as false.
 | `ALLOWED_KEYS` | *(none)* | Comma-separated static keys accepted as `X-Api-Key: <key>` or `?key=<key>`. |
 
 If neither is set **and** `config/users.json` has no users, authentication is off and
-every caller is `anonymous`. Static credentials resolve to the identity `static`, which
+every caller is `anonymous`. It switches on the moment an admin creates the first
+user: anonymous calls are refused from then on and anonymous sessions are closed,
+with no restart. Revoking every user afterwards leaves the endpoints closed (no
+credential is accepted) until the next restart. Static credentials resolve to the identity `static`, which
 is shared and can't be attributed to a person. Prefer per-user tokens
 ([users.json](#configusersjson-per-user-tokens)), which are accepted in all three
 forms.
@@ -68,7 +71,9 @@ forms.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MCP_SESSION_IDLE_MINUTES` | `30` | A client session with no traffic for this long is closed. Its trifecta state goes with it. |
+| `PATCHBAY_MCP_MAX_BODY_MB` | `4` | Largest request body accepted on `/mcp` and `/message`, in MiB (fractions allowed), for both protocol eras. The default matches the MCP SDK's own limit. Raise it if clients send larger tool arguments (file uploads). Over the limit the request gets HTTP 413 with a JSON-RPC error. The body is read only after the credential check and the HTTP rate limit. Admin UI requests have their own fixed 100 KB limit. |
+| `MCP_SESSION_IDLE_MINUTES` | `30` | A 2025-era client session with no traffic for this long is closed. Its trifecta state goes with it. 2026-07-28 clients have no sessions; their trifecta window is `trifecta.modern.idleMinutes`. |
+| `PATCHBAY_BACKEND_PROTOCOL` | `auto` | How the gateway talks to backends: `auto` asks each one (`server/discover`, falling back to the 2025-era `initialize`) and uses MCP 2026-07-28 where supported; `legacy` always uses the 2025-era protocol. Per backend: `"protocol"` in `mcp_server.json`. SSE backends are always legacy. |
 | `SERVER_TOOLNAME_SEPERATOR` | `__` | Separator between server and tool in exposed names (`web01__read-command`). At least 2 characters from `A–Z a–z 0–9 _ -`. Note the upstream spelling, *SEPERATOR*. |
 
 ### Security features
@@ -80,6 +85,7 @@ forms.
 | `MCP_AUDIT_DIR` | `/var/log/patchbay-gateway/audit` | Directory for the audit log. Created if missing. (If unset, and only the pre-rename `/var/log/mcp-gateway-audit` exists, that is used, with a deprecation warning.) If it can't be created, the gateway logs an error and keeps serving without an audit trail. |
 | `MCP_AUDIT_DISABLE` | off | `true` turns the audit log off. |
 | `MCP_AUDIT_LOG_ARGUMENTS` | off | `true` also records tool **arguments**. They can contain command lines, file paths, mail contents and secrets, so think before you enable it. Tokens are never recorded. |
+| `MCP_AUDIT_ERROR_TEXT` | on | When a backend returns a result flagged `isError`, the audit line records what it said as `errorText` (first 300 characters, likely secrets masked). `false` leaves it out. |
 | `MCP_AUDIT_MAX_FILE_MB` | `64` | A day's file is rolled to `<file>.<epoch>` once it reaches this size. |
 | `MCP_AUDIT_RETENTION_DAYS` | `14` | Audit files older than this are deleted (checked hourly). |
 | `MCP_RATE_LIMIT_DISABLE` | off | `true` turns both rate limiters off. |
@@ -163,6 +169,7 @@ See [Health probes and readiness](#health-probes-and-readiness).
 |---|---|---|
 | `TOOLS_FOLDER` | *(none)* | Parent directory for a stdio server's install commands when the server has no `installDirectory`. Each server installs into `<TOOLS_FOLDER>/<server-key>`. |
 | `INSTALLER_BASE_DIR` | `/opt/patchbay-installer-base` | Prebuilt payload for the Windows client installer ([client-setup.md](client-setup.md#windows-installer-bundle)). |
+| `PATCHBAY_PUBLIC_URL` | *(none)* | The gateway address clients should use, e.g. `https://gateway.example.com` (a path is kept, a trailing `/` dropped). The Windows installer ZIP writes `<this>/mcp` into its `params.json`. Unset, the URL comes from the request: the `Host` header and, behind a proxy, `X-Forwarded-Proto`. Those are used only when well formed (a plain `host[:port]`; exactly `http` or `https`); otherwise the download is refused with 400 and asks for this setting. Set it when the admin UI is reached by a different name than clients use. |
 | `SSH_PUBLIC_KEY_PATH` | `~/.ssh/id_ed25519.pub` of the service user | Public key the **Deploy Key** tab appends to a host's `authorized_keys`. The matching private key (same path without `.pub`) is the default `--key` the Add Server wizard offers for SSH backends. |
 | `MAIL_ACCOUNTS_PLAINTEXT_PATH` | `/etc/imap-mcp-accounts.json` | File the **Mailboxes** tab writes for the mail connector (see [Mailboxes](#mailboxes-mail_accountsjson)). |
 | `EXTERNAL_REGISTRY_QUERY` | `mcp server` | npm search query for the browse-only part of the **Catalog**. |
@@ -202,6 +209,10 @@ install output can contain registry tokens or other credentials.
 ---
 
 ## `config/mcp_server.json`: backend servers
+
+Optional per backend: `"protocol": "auto"` or `"legacy"` overrides
+`PATCHBAY_BACKEND_PROTOCOL` (see above). `auto` costs one short-lived extra
+process for a stdio backend on its first connect; the answer is cached.
 
 The servers the gateway connects to. The **Servers** tab edits this file; **Reload**
 applies the change in-process. Only servers whose entry changed are reconnected.
@@ -521,7 +532,9 @@ in the Servers tab), optionally with a one-line `"description"`:
 ```
 
 `tools/list` then shows one small tool for it instead of its real ones, plus four
-gateway tools that serve every lazy backend at once:
+gateway tools that serve every lazy backend at once. (MCP 2026-07-28 clients have
+no session to activate into: they get only the four gateway tools, and an
+`activate` they call by name answers with how to reach the tools instead.)
 
 | Meta-tool | What it does |
 |---|---|
@@ -885,6 +898,7 @@ the caller may use.
 | `unknown` | Axes for tools of unrecognised backends. Default `untrustedContent` + `externalComm`. |
 | `backendKinds` | Pin a backend to a built-in profile when command-line detection can't recognise it: `ssh-mcp`, `imap-mcp`, `catalog`, `context7` or `unknown`. |
 | `classify` | Pattern → axes (`privateData`, `untrustedContent`, `externalComm`: `true`/`false`). Applied in file order on top of the backend's default, so put broad patterns first. Only the axes named change. **Watch out:** an unrecognised backend already starts as untrusted + external, so `{"privateData": true}` alone gives it all three, and a tool with all three is refused in every session (startup and reload log a warning for each one in `enforce` mode). Clear the other two axes explicitly, as `files/*` does above. |
+| `modern` | For MCP 2026-07-28 clients, which have no sessions: `{ "mode": "enforce" (or "monitor", "off"), "idleMinutes": 30 }`. State is per user and clears after `idleMinutes` (1–1440, default 30) without a classified call. `mode` defaults to the top-level `mode` and is never stricter than it. The admin UI's Users tab sets `idleMinutes`, lists each user's state and resets it. See TRIFECTA.md. |
 | `allow` | The only way to let a completing call through. Each rule needs a `reason` and an `identity` (username or `static`), a `tool` pattern, or both. Every use is logged at WARN and audited with the reason. |
 
 Built-in profiles, the reasoning behind them and the known limits are in
@@ -949,13 +963,15 @@ line:
 | Field | Meaning |
 |---|---|
 | `user`, `identityKind`, `identitySource` | Who called: a username plus `user`/`static`/`anonymous`/`unknown`, and where the credential came from. |
-| `sessionId` | MCP session the call arrived on. |
+| `sessionId` | MCP session the call arrived on (`null` for MCP 2026-07-28 clients, which have none). |
+| `era` | `legacy` (2025-era session protocol, or `/sse`) or `modern` (MCP 2026-07-28, stateless). |
 | `tool` / `toolKey` / `backend` | Name the client used, the internal qualified name, and the backend it routed to. For a call through `patchbay__call_read` or `patchbay__call_write`, `tool` is the real tool's name. |
 | `via` | `call_read` or `call_write` when the call came through that gateway meta-tool. |
 | `meta` | A gateway meta-call with no backend tool behind it: `activate` (with `backend`), `search_tools` or `describe_tool`. The search query is recorded only as part of `arguments`. |
 | `ok` | `false` for refusals, errors and results flagged `isError`. |
 | `decision`, `authzRule`, `authzReason` | Authorization outcome, when the tool resolved. |
-| `durationMs`, `errorCode`, `errorMessage` | Timing and failure detail. |
+| `durationMs`, `errorCode`, `errorMessage` | Timing and failure detail. A result the backend flagged `isError` has `errorMessage` `"backend returned isError"`. |
+| `errorText` | For a result flagged `isError`: the backend's text, whitespace collapsed, cut to 300 characters (`…` marks a cut). Values after secret-sounding names (`password=`, `token:`, `--api-key`), URL credentials and token-shaped words are masked as `••••••`; a secret with nothing marking it as one is not recognised. Off with `MCP_AUDIT_ERROR_TEXT=false`. |
 | `trifecta` | Present when the call would have completed the trifecta: `sessionAxes`, `toolAxes`, `completing`, `sources`, `blocked`, plus the override `reason` if an allow rule let it through. |
 | `arguments` | Only with `MCP_AUDIT_LOG_ARGUMENTS=true`. |
 

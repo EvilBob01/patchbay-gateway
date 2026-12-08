@@ -34,7 +34,7 @@
 // overrides that in either direction. Off means tools/list and tools/call are
 // untouched. With it on, the per-host names of collapsed tools are no longer
 // listed but stay callable, so existing prompts keep working.
-import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { Tool } from "@modelcontextprotocol/server";
 import type { CallerIdentity } from './identity.js';
 
 /** Gateway-wide default. Off unless MCP_COLLAPSE_TOOLS=true. */

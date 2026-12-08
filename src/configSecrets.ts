@@ -116,6 +116,31 @@ export function maskEnvValue(name: string, value: unknown): unknown {
   return value;
 }
 
+/**
+ * Mask likely secrets inside free text (a backend's error message, say):
+ * the value after a secret-sounding name (`password=x`, `token: x`,
+ * `--api-key x`), URL credentials, and token-shaped words. Best effort, like
+ * everything here: a secret with nothing around it that marks it as one
+ * (a bare short password) is not recognised.
+ */
+export function maskSecretsInText(text: string): string {
+  const maskIfSecret = (m: string, name: string, sep: string, q: string, value: string) => {
+    const bare = name.replace(/^-+/, '');
+    if (!(SECRET_NAME_RE.test(bare) || SECRET_NAME_PART_RE.test(bare))) return m;
+    // "--key /root/.ssh/id_ed25519" names where a key lives, not the key.
+    if (PATH_RE.test(value) && (PATH_FIELD_RE.test(bare) || PATH_FLAGS.has(bare.toLowerCase()))) return m;
+    return `${name}${sep}${q}${MASK}${q}`;
+  };
+  // name=value and name: value (any name), with optional quotes.
+  let out = text.replace(/(?<![\w.-])(-{0,2}[A-Za-z][\w.-]*)(\s*[=:]\s*)(["']?)([^\s"',;)}]+)\3/g, maskIfSecret);
+  // --flag value: only a dashed name, so prose ("password authentication
+  // failed", "token expired") is left alone.
+  out = out.replace(/(?<![\w.-])(--?[A-Za-z][\w.-]*)(\s+)(["']?)([^\s"',;)}\-•][^\s"',;)}]*)\3/g, maskIfSecret);
+  out = out.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, (u) => maskUrl(u));
+  out = out.replace(/[^\s"'=:,;()<>{}[\]]{20,}/g, (w) => (looksLikeToken(w) ? MASK : w));
+  return out;
+}
+
 export function isMasked(value: unknown): value is string {
   return typeof value === 'string' && value.includes(MASK);
 }

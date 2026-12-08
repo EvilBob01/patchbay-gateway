@@ -21,7 +21,7 @@ import type { TransportConfig } from './config.js';
 import { maskSecret, maskUrl, maskArg, maskArgs, maskEnvValue } from './configSecrets.js';
 
 export const SERVER_KEY_RE = /^[a-zA-Z0-9_-]{1,64}$/;
-// Below express.json()'s 100 KB body limit; real client configs are a few KB.
+// Below the admin body limit (ADMIN_MAX_BODY in bodyLimits.ts, 100 KB); real client configs are a few KB.
 export const MAX_IMPORT_TEXT = 90 * 1024;
 
 export type ImportFormat = 'mcpServers' | 'vscode';

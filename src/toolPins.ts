@@ -6,7 +6,7 @@
 // Descriptions go straight into the model's context, so a silent change is a
 // prompt-injection channel. A new tool on a known backend is the same risk.
 //
-// This module only decides. mcp-proxy.ts calls admit() for every backend
+// This module only decides. backends.ts calls admit() for every backend
 // tools/list it receives, and only `served` tools ever reach toolToClientMap,
 // so tools/list, tools/call, authorization, trifecta, collapsing and lazy
 // search/describe/call all see approved definitions only.
@@ -25,7 +25,7 @@
 import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'fs';
 import { createHash } from 'crypto';
 import path from 'path';
-import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { Tool } from "@modelcontextprotocol/server";
 import { configPath } from './paths.js';
 
 export type NewBackendMode = 'tofu' | 'review';

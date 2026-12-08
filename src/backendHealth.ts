@@ -1,7 +1,7 @@
 // Backend crash recovery: per-backend state (up / reconnecting / failed),
 // automatic reconnect with exponential backoff and jitter, and flap protection.
 //
-// mcp-proxy.ts owns the connections; this module only decides WHEN to
+// backends.ts owns the connections; this module only decides WHEN to
 // reconnect and keeps the state the admin API shows. It is told that a backend
 // died (reportDown: its stdio child exited, its transport closed, an HTTP
 // backend stopped answering) or could not be connected (reportConnectFailed),

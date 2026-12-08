@@ -1,6 +1,6 @@
 // Per-identity rate limiting for the MCP endpoints.
 //
-// Until this existed only /admin/login was throttled (per IP, in sse.ts). The
+// Until this existed only /admin/login was throttled (per IP, in httpAuth.ts). The
 // MCP endpoints were unlimited, so one runaway agent loop could hammer every
 // backend behind the gateway.
 //

@@ -5,7 +5,7 @@
 // before ranking), so scores carry no information about tools they can't see.
 // A few hundred short documents: ranking per query costs well under a
 // millisecond, so only the tokenization is cached.
-import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { Tool } from "@modelcontextprotocol/server";
 
 const STOP = new Set(['a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'in', 'into', 'is', 'it', 'its',
   'of', 'on', 'or', 'that', 'the', 'this', 'to', 'with', 'all', 'any', 'can', 'will', 'you', 'your']);

@@ -49,6 +49,32 @@ is an independent implementation.
   or monitor mode let through are audited the same way, with `blocked:false` and,
   for overrides, the rule's `reason`.
 
+### MCP 2026-07-28 clients (no sessions)
+
+The 2026-07-28 protocol has no sessions, so there is no conversation id the
+gateway can trust. (A client-supplied id would be chosen by the very agent this
+check guards against.) For these clients, state is kept **per user**:
+
+- Key: the authenticated caller (`modern:<kind>:<user>`), separate from that
+  user's 2025-era sessions. All of one user's 2026 conversations pool their
+  axes, so this is stricter than per session: more false blocks, no false passes.
+- Window: a user's state is forgotten after `trifecta.modern.idleMinutes`
+  (default 30, the same as the session idle timeout) with no classified call.
+  Every classified call, allowed or refused, restarts the window.
+- Mode: `trifecta.modern.mode`, defaulting to the top-level `mode` (enforce)
+  and never stricter than it.
+- Reset: an admin can clear one user's state in the Users tab, or with
+  `POST /admin/trifecta/reset {"key": "modern:user:<name>"}`. Each reset is
+  audited (`event: "trifecta-reset"`). `GET /admin/trifecta` lists the live
+  state; `POST /admin/trifecta/settings {"idleMinutes": n}` sets the window. There
+  is no reset a client can call itself.
+- Anonymous callers (authentication off) are **not checked** on this path,
+  by decision; the gateway logs this once. An unknown caller is refused for any
+  call that carries an axis. Anonymous 2025-era sessions are still checked per
+  session.
+- The refusal message says the state clears after the idle window or by an
+  admin reset.
+
 ## Default classification
 
 Backends are recognised by their stdio command line (`ssh-mcp`, `imap-mcp`,
@@ -168,7 +194,9 @@ allow-all.
 
 ## Known limits
 
-- A client can reset its state by opening a new session. The check defends against
+- A 2025-era client can reset its state by opening a new session. A 2026-07-28
+  client cannot (its state is per user), but its user's state clears after the
+  idle window. The check defends against
   content that hijacks an agent mid-session. It does not defend against a client
   that is itself malicious; that is what authentication and per-tool authorisation
   are for.
