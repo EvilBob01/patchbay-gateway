@@ -13,6 +13,7 @@ import { ToolPinStore, PIN_TOOLS_ENABLED, PIN_NEW_BACKENDS, TOOL_PINS_PATH, type
 import { currentPolicy } from './policy.js';
 import { configureTrifecta, summarizeClassification, selfCompletingTools } from './trifecta.js';
 import { isLazyConfig } from './lazy.js';
+import { DEFAULT_CALL_TIMEOUT_MS, DEFAULT_CALL_MAX_TOTAL_MS } from './callTimeout.js';
 
 // --- Shared State ---
 // Keep track of connected clients and the maps globally within this module
@@ -297,14 +298,14 @@ async function connectBackend(serverKey: string, cfg: TransportConfig, checkStal
     // backend, changed its config or reconnected it already.
     if (stillWanted && !stillWanted()) throw new Error(`the reconnect of "${serverKey}" was superseded`);
     if (!currentActiveServersConfig[serverKey]) throw new Error(`backend "${serverKey}" is no longer configured`);
-    if (checkStale && stableConfigString(currentActiveServersConfig[serverKey]) !== stableConfigString(cfg)) {
+    if (checkStale && connectionConfigString(currentActiveServersConfig[serverKey]) !== connectionConfigString(cfg)) {
         throw new Error(`the configuration of "${serverKey}" changed while it was reconnecting`);
     }
     const old = currentConnectedClients.find(c => c.name === serverKey);
     const parts = await reconnectSingleClient(serverKey, cfg, old ? () => { backendHealth.beginReplace(serverKey, by); return retire(old); } : undefined);
     const fresh: ConnectedClient = { ...parts, name: serverKey };
     if (!currentActiveServersConfig[serverKey]
-        || (checkStale && stableConfigString(currentActiveServersConfig[serverKey]) !== stableConfigString(cfg))) {
+        || (checkStale && connectionConfigString(currentActiveServersConfig[serverKey]) !== connectionConfigString(cfg))) {
         await retire(fresh).catch(() => {});
         throw new Error(`the configuration of "${serverKey}" changed while it was reconnecting`);
     }
@@ -477,6 +478,8 @@ const defaultProxySettingsFull: Required<NonNullable<Config['proxy']>> = {
     retryStdioToolCall: true,
     stdioToolCallMaxRetries: 2,
     stdioToolCallRetryDelayBaseMs: 300,
+    toolCallTimeoutMs: DEFAULT_CALL_TIMEOUT_MS,
+    toolCallMaxTotalMs: DEFAULT_CALL_MAX_TOTAL_MS,
 };
 
 export let currentProxyConfig: Required<NonNullable<Config['proxy']>> = { ...defaultProxySettingsFull }; // Initialize with full defaults
@@ -491,6 +494,20 @@ const stableConfigString = (value: unknown): string =>
         v && typeof v === 'object' && !Array.isArray(v)
             ? Object.fromEntries(Object.keys(v).sort().map(k => [k, (v as Record<string, unknown>)[k]]))
             : v);
+
+/**
+ * Backend config keys read per call, from currentActiveServersConfig, never
+ * from the connection's own copy: editing one does not reconnect the backend.
+ */
+const PER_CALL_CONFIG_KEYS = ['callTimeoutMs'];
+
+/** stableConfigString of the parts of a backend config that need a reconnect when they change. */
+const connectionConfigString = (conf: unknown): string => {
+    if (!conf || typeof conf !== 'object') return stableConfigString(conf);
+    const rest = { ...(conf as Record<string, unknown>) };
+    for (const k of PER_CALL_CONFIG_KEYS) delete rest[k];
+    return stableConfigString(rest);
+};
 
 // --- Function to update backend connections and maps ---
 const listChangedHooked = new WeakSet<object>();
@@ -599,7 +616,7 @@ async function applyBackendConnections(newServerConfig: Config, newToolConfig: T
     // torn down and reconnected, or the edit silently does nothing until restart.
     // So must one that is down or failed (backendHealth.ts): a reload is how an
     // admin revives it. Every other still-configured, healthy client is kept.
-    const configChanged = (c: ConnectedClient) => stableConfigString(c.config) !== stableConfigString(activeServersConfigLocal[c.name]);
+    const configChanged = (c: ConnectedClient) => connectionConfigString(c.config) !== connectionConfigString(activeServersConfigLocal[c.name]);
     const clientsToReplace = currentConnectedClients.filter(c =>
         newClientKeys.has(c.name) && (configChanged(c) || !backendHealth.isUp(c.name)));
     const replaceKeys = new Set(clientsToReplace.map(c => c.name));
@@ -677,7 +694,7 @@ async function applyBackendConnections(newServerConfig: Config, newToolConfig: T
     // client tool lists stay stable.
     const keepPrevious = (c: ConnectedClient) => {
         for (const [key, value] of previousTools) {
-            if (value.client.name === c.name && stableConfigString(value.client.config) === stableConfigString(activeServersConfigLocal[c.name])) {
+            if (value.client.name === c.name && connectionConfigString(value.client.config) === connectionConfigString(activeServersConfigLocal[c.name])) {
                 toolToClientMap.set(key, value);
             }
         }

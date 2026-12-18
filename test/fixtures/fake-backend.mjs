@@ -36,6 +36,9 @@
 //   --templates  serve two resource templates, one per page
 // Always: a call whose `command` argument starts with "fail:" returns a result
 // flagged isError whose text is the rest of the command (audit errorText tests).
+// Always: "sleep:<ms>" answers after <ms>; "tick:<n>:<ms>" answers after n
+// steps of <ms>, reporting progress after each step when the request carries
+// a progressToken (call timeout tests). Both echo like any other call.
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, ListResourcesRequestSchema, ReadResourceRequestSchema,
@@ -155,6 +158,17 @@ server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
     return { content: [{ type: 'text', text: JSON.stringify({ backend: name, tool: 'long-task', meta, hadToken: token !== undefined }) }] };
   }
   const cmd = req.params.arguments?.command;
+  if (typeof cmd === 'string' && cmd.startsWith('sleep:')) {
+    await new Promise(r => setTimeout(r, Number(cmd.slice('sleep:'.length))));
+  }
+  if (typeof cmd === 'string' && cmd.startsWith('tick:')) {
+    const [, n, ms] = cmd.split(':').map(Number);
+    const token = req.params._meta?.progressToken;
+    for (let i = 1; i <= n; i++) {
+      await new Promise(r => setTimeout(r, ms));
+      if (token !== undefined) await extra.sendNotification({ method: 'notifications/progress', params: { progressToken: token, progress: i, total: n } });
+    }
+  }
   if (typeof cmd === 'string' && cmd.startsWith('fail:')) {
     return { isError: true, content: [{ type: 'text', text: cmd.slice('fail:'.length) }] };
   }

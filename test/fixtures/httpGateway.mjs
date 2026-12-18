@@ -2,7 +2,7 @@
 // build/sse.js as a child process in a temp directory, with its config, users,
 // policy, pins and audit files all inside that directory. Mirrors the private
 // startGateway() in admin-features.test.mjs.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -137,10 +137,18 @@ export async function startHttpGateway(env = {}, { mcpServers = {}, prefix = 'ht
   };
 
   async function stop() {
-    child.kill();
-    await new Promise(r => child.exitCode !== null ? r() : child.once('exit', r));
-    // Windows: a backend grandchild can hold the directory for a moment after
-    // the gateway exits (EBUSY); retry briefly instead of failing the file.
+    const exited = new Promise(r => child.exitCode !== null ? r() : child.once('exit', r));
+    // Windows: child.kill() ends only the gateway, and its stdio backends keep
+    // running with the work directory as their cwd, so removing it fails with
+    // EBUSY. End the whole process tree there instead.
+    if (process.platform === 'win32' && child.exitCode === null) {
+      spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    } else {
+      child.kill();
+    }
+    await exited;
+    // A grandchild can still hold the directory for a moment after the
+    // gateway exits; retry briefly instead of failing the file.
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
   return { request, login, mcpInitialize, openStream, stop, dir, base, port, output: () => output };

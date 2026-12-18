@@ -101,7 +101,8 @@ forms.
 
 ### Backend tool-call retries
 
-A `tools/call` that fails with a timeout (`-32001`) or a lost connection is retried
+A `tools/call` that fails with a lost connection (or a timeout at the transport
+level, such as an HTTP backend that never sends its headers) is retried
 with exponential backoff and jitter **only when the tool is classed read**: the
 delay is `base × 2^(attempt−1)` plus up to 50% of the base. The class is the one
 `call_read` uses: a `toolClass.write` pattern, then a `toolClass.read` pattern, then
@@ -141,6 +142,61 @@ ignored. They apply to read tools only.
 
 A call to a backend that is down is not retried: it fails at once with error
 `-32013` (see [Backend crash recovery](#backend-crash-recovery)).
+
+A call the gateway stopped waiting for ([Backend tool-call timeout](#backend-tool-call-timeout))
+is never retried, whatever the tool's class: it ran its full time and may still be
+running.
+
+### Backend tool-call timeout
+
+The gateway waits a limited time for a backend to answer each `tools/call`. The
+limit, in milliseconds, is the first of:
+
+1. `callTimeoutMs` on the backend's entry in `mcp_server.json`;
+2. for an ssh-mcp backend, its own `--timeout=<ms>` argument plus 5 s, so that
+   ssh-mcp's own timeout answers first (`--timeout=600000` gives 605 s);
+3. `proxy.toolCallTimeoutMs` in `mcp_server.json`, the gateway-wide default;
+4. 60000 (60 s).
+
+```json
+{
+  "proxy": { "toolCallTimeoutMs": 120000, "toolCallMaxTotalMs": 3600000 },
+  "mcpServers": {
+    "builder": { "type": "stdio", "command": "node", "args": ["build-mcp.js"], "callTimeoutMs": 900000 }
+  }
+}
+```
+
+When the backend reports progress for the call (it does when the client asked for
+progress with a `progressToken`), each report restarts the wait. The whole call
+never runs longer than `proxy.toolCallMaxTotalMs` (default 3600000, 1 hour), or
+its own timeout if that is longer.
+
+Every value must be a whole number of milliseconds from 1000 (1 s) to 3600000
+(1 h). The admin UI refuses to save anything else (`400`, *Invalid call timeout:
+…*); a bad value written into the file by hand is ignored with a warning in the
+log, and the default applies. The **Servers** tab edits `callTimeoutMs` in seconds
+("Call timeout in seconds"); `proxy` is edited in the file. A changed timeout
+applies to the next call after **Reload** and does not reconnect the backend.
+
+When the limit is reached the gateway sends the backend `notifications/cancelled`
+and answers the client with error `-32001`:
+
+> Patchbay Gateway timed out after 1 min waiting for backend "web01" to answer
+> tool "web01__run-command" (1 min without an answer). The gateway asked the
+> backend to cancel, but the command may still be running on the backend: check
+> before running it again. An admin can raise the limit with callTimeoutMs on
+> backend "web01" (or proxy.toolCallTimeoutMs) in mcp_server.json.
+
+`error.data.timeout` has `backend`, `afterMs`, `limit` (`timeout` or `maxTotal`),
+`timeoutMs` and `maxTotalMs`. The audit line has the same message in
+`errorMessage` and a `timedOut` object (see [Audit log](#audit-log)). The backend
+is not marked down: a slow backend is not a dead one. Note that cancelling does
+not stop every backend: a command ssh-mcp already started on a host can keep
+running there.
+
+Unlike the retry settings above, these are read from the `proxy` section of
+`mcp_server.json`; there are no environment variables for them.
 
 ### Backend crash recovery
 
@@ -260,6 +316,7 @@ backend name. Keys used with the install runner must match `^[a-zA-Z0-9_-]{1,64}
 | `description` | all | One line about the backend, shown in its lazy meta-tools' descriptions. |
 | `required` | all | Whether readiness (`GET /readyz`) waits for this backend. Default `true`, or `false` for a `lazy` backend. See [Health probes and readiness](#health-probes-and-readiness). |
 | `probe` | all | `false` turns the periodic health probe off for this backend. Default `true`. |
+| `callTimeoutMs` | all | How long a tool call to this backend may wait for its answer, in ms (1000 to 3600000). Default: an ssh-mcp backend's `--timeout` plus 5 s, else `proxy.toolCallTimeoutMs`, else 60000. See [Backend tool-call timeout](#backend-tool-call-timeout). |
 | `command` | stdio | Executable to start. |
 | `args` | stdio | Argument array. |
 | `env` | stdio | Extra environment for the child, layered on the gateway's own environment. |
@@ -972,6 +1029,7 @@ line:
 | `decision`, `authzRule`, `authzReason` | Authorization outcome, when the tool resolved. |
 | `durationMs`, `errorCode`, `errorMessage` | Timing and failure detail. A result the backend flagged `isError` has `errorMessage` `"backend returned isError"`. |
 | `errorText` | For a result flagged `isError`: the backend's text, whitespace collapsed, cut to 300 characters (`…` marks a cut). Values after secret-sounding names (`password=`, `token:`, `--api-key`), URL credentials and token-shaped words are masked as `••••••`; a secret with nothing marking it as one is not recognised. Off with `MCP_AUDIT_ERROR_TEXT=false`. |
+| `timedOut` | The gateway stopped waiting for the backend: `afterMs`, `limit` (`timeout`, or `maxTotal` when progress kept it going to the maximum), `timeoutMs`, `maxTotalMs`, and `source` (`backend`, `ssh-mcp`, `gateway` or `default`: where the timeout came from). The backend may still be running the call. See [Backend tool-call timeout](#backend-tool-call-timeout). |
 | `trifecta` | Present when the call would have completed the trifecta: `sessionAxes`, `toolAxes`, `completing`, `sources`, `blocked`, plus the override `reason` if an allow rule let it through. |
 | `arguments` | Only with `MCP_AUDIT_LOG_ARGUMENTS=true`. |
 

@@ -23,6 +23,7 @@ import { listWindowedTrifecta, resetWindowedTrifecta, effectiveModernMode, MAX_M
 import { recordTrifectaReset } from './audit.js';
 import { loadConfig, loadToolConfig } from './config.js';
 import { logger } from './logger.js';
+import { callTimeoutProblems } from './callTimeout.js';
 import { VERSION } from './version.js';
 import { configPath } from './paths.js';
 import { describeAdminFeatures, disabledMessage, FEATURE_ENV, type AdminFeatures } from './adminFeatures.js';
@@ -274,6 +275,10 @@ export async function registerAdminRoutes(app: Express, adminFeatures: AdminFeat
 
             if (typeof newConfigData !== 'object' || newConfigData === null) {
                 return res.status(400).json({ error: 'Invalid configuration format: Expected a JSON object.' });
+            }
+            const timeoutProblems = callTimeoutProblems(newConfigData);
+            if (timeoutProblems.length) {
+                return res.status(400).json({ error: `Invalid call timeout: ${timeoutProblems.join('; ')}.` });
             }
 
             const saved = await withFileLock(CONFIG_PATH, async () => {

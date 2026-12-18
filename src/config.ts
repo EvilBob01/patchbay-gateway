@@ -1,6 +1,7 @@
 import { readFile } from 'fs/promises';
 import { logger } from './logger.js';
 import { workingConfigPath } from './paths.js';
+import { dropInvalidCallTimeouts } from './callTimeout.js';
 
 export type TransportConfigStdio = {
   type: 'stdio';
@@ -54,6 +55,13 @@ export type TransportConfig = (TransportConfigStdio | TransportConfigSSE | Trans
    * are always "legacy".
    */
   protocol?: 'auto' | 'legacy',
+  /**
+   * How long a tools/call to this backend may wait for its answer, in ms
+   * (callTimeout.ts). Default: an ssh-mcp backend's --timeout plus a grace,
+   * else proxy.toolCallTimeoutMs, else 60000. Read per call: changing it does
+   * not reconnect the backend.
+   */
+  callTimeoutMs?: number,
 };
 
 /** A boolean config field written as true/false or "true"/"false"; undefined when absent or unreadable. */
@@ -81,6 +89,10 @@ export interface ProxySettings {
   retryStdioToolCall?: boolean;
   stdioToolCallMaxRetries?: number;
   stdioToolCallRetryDelayBaseMs?: number;
+  /** Gateway-wide tools/call timeout in ms, for backends without their own (callTimeout.ts). Default 60000. */
+  toolCallTimeoutMs?: number;
+  /** Longest a tools/call may run in all, even while the backend reports progress, in ms. Default 3600000. */
+  toolCallMaxTotalMs?: number;
 }
 
 export const DEFAULT_SERVER_TOOLNAME_SEPERATOR = '__'; // Changed default separator
@@ -163,6 +175,11 @@ export const loadConfig = async (): Promise<Config> => {
 
     // Initialize proxy object on parsedConfig if it doesn't exist
     parsedConfig.proxy = parsedConfig.proxy || {};
+
+    // A bad call timeout is dropped (the default applies), never fatal.
+    for (const problem of dropInvalidCallTimeouts(parsedConfig)) {
+      logger.warn(`Ignoring call timeout setting in mcp_server.json: ${problem}. Using the default.`);
+    }
 
     // Override with environment variables or defaults for the specific settings
 

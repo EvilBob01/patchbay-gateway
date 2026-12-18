@@ -1,7 +1,7 @@
 // The tools/call path to a backend: name resolution, authorization, backend
 // state, lethal trifecta, the check before every dispatch, retries, progress
 // relay, and the backend's result or error.
-import { DEFAULT_REQUEST_TIMEOUT_MSEC, Tool, ProtocolError } from "@modelcontextprotocol/server";
+import { Tool, ProtocolError } from "@modelcontextprotocol/server";
 import { randomUUID } from 'crypto';
 import { gatewayError, bareError, stripMcpPrefix, isConnectionError, isTransportFailure } from './mcpErrors.js';
 import { ConnectedClient } from './client.js';
@@ -17,6 +17,7 @@ import { currentConnectedClients, toolToClientMap, currentToolConfig, currentAct
 import { mayUse, currentCollapsePlan } from './toolViews.js';
 import { asGatewayResult, type InstanceContext } from './instanceContext.js';
 import { notFound, pendingReviewError, pendingReviewErrorFor, heldByKey, downBackendKey } from './toolLookup.js';
+import { resolveCallTimeout, formatDuration, type CallTimeout } from './callTimeout.js';
 
 // --- Progress relay ---------------------------------------------------------
 //
@@ -94,7 +95,41 @@ export interface ToolCallAuditCtx {
   attempts?: number;
   /** Set when a failed call was not retried, or a retry was refused before it was sent. */
   retryRefused?: RetryRefusal;
+  /** Set when the gateway stopped waiting for the backend's answer (callTimeout.ts). */
+  timedOut?: CallTimedOut;
 }
+
+/** The audit's record of a call the gateway gave up waiting for. */
+export interface CallTimedOut {
+  /** How long the call had run when the gateway gave up. */
+  afterMs: number;
+  /** The limit that was hit: the wait for an answer, or the whole call's maximum. */
+  limit: 'timeout' | 'maxTotal';
+  timeoutMs: number;
+  maxTotalMs: number;
+  source: CallTimeout['source'];
+}
+
+/** JSON-RPC code of the gateway's own timeout error (the SDK's RequestTimeout code). */
+export const CALL_TIMEOUT_CODE = -32001;
+
+/**
+ * The error for a call the gateway stopped waiting for. Plain about what it
+ * means: the gateway gave up, the backend was asked to cancel, and the work
+ * may still be running there.
+ */
+export const callTimeoutError = (exposedName: string, backend: string, t: CallTimedOut): ProtocolError => {
+  const limit = t.limit === 'maxTotal'
+    ? `the maximum of ${formatDuration(t.maxTotalMs)} for one call`
+    : `${formatDuration(t.timeoutMs)} without an answer`;
+  const setting = t.limit === 'maxTotal' ? 'proxy.toolCallMaxTotalMs'
+    : `callTimeoutMs on backend "${backend}" (or proxy.toolCallTimeoutMs)`;
+  return gatewayError(CALL_TIMEOUT_CODE,
+    `Patchbay Gateway timed out after ${formatDuration(t.afterMs)} waiting for backend "${backend}" to answer tool "${exposedName}" ` +
+    `(${limit}). The gateway asked the backend to cancel, but the command may still be running on the backend: check before ` +
+    `running it again. An admin can raise the limit with ${setting} in mcp_server.json.`,
+    { timeout: { backend, afterMs: t.afterMs, limit: t.limit, timeoutMs: t.timeoutMs, maxTotalMs: t.maxTotalMs } });
+};
 
 /**
  * `resolvedKey`: the qualified key is already known (a lazy `call`), so skip
@@ -286,6 +321,18 @@ export const forwardToolCall = async (inst: InstanceContext, request: any, audit
               });
           }
           const upstreamMeta = { ...clientMeta, ...(gatewayToken ? { progressToken: gatewayToken } : {}) };
+          // The gateway keeps the call's clock itself (callTimeout.ts): the
+          // SDK's resetTimeoutOnProgress only sees progress under its own
+          // token, and the relay above uses the gateway's. Each relayed
+          // progress report restarts the wait, up to maxTotalMs in all. On
+          // expiry the signal aborts the request, which sends the backend
+          // notifications/cancelled.
+          const limits = resolveCallTimeout(currentActiveServersConfig[clientForTool.name], currentProxyConfig);
+          const clock = callClock(limits);
+          if (gatewayToken) {
+              const relay = progressRoutes.get(gatewayToken)!;
+              progressRoutes.set(gatewayToken, (p) => { clock.progress(); relay(p); });
+          }
           let backendResponse;
           try {
               audit.attempts = ++attempts;
@@ -294,14 +341,27 @@ export const forwardToolCall = async (inst: InstanceContext, request: any, audit
                       method: 'tools/call',
                       params: { name: originalToolNameForBackend, arguments: args || {}, ...(Object.keys(upstreamMeta).length ? { _meta: upstreamMeta } : {}) }
                   },
-                  { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC } // Set timeout explicitly
+                  // The SDK's own timer is only a backstop behind the gateway's.
+                  { timeout: limits.maxTotalMs + SDK_TIMEOUT_BACKSTOP_MS, signal: clock.signal }
               );
+          } catch (error: any) {
+              if (clock.expired) {
+                  audit.timedOut = clock.expired;
+                  logger.warn(`tools/call '${requestedExposedName}' on '${clientForTool.name}': gateway timed out after ${clock.expired.afterMs} ms (${clock.expired.limit}; timeout ${limits.timeoutMs} ms from ${limits.source}, max ${limits.maxTotalMs} ms).`);
+                  throw new GatewayCallTimeout(callTimeoutError(requestedExposedName, clientForTool.name, clock.expired));
+              }
+              throw error;
           } finally {
+              clock.stop();
               if (gatewayToken) setImmediate(() => progressRoutes.delete(gatewayToken));
           }
           logger.log(`[Tool Call] Backend response received for '${requestedExposedName}'. Passing to SDK Server.`);
           return asGatewayResult(backendResponse); // Success! Return the response.
       } catch (error: any) {
+          // The gateway's own timeout is final: the call ran its full time and
+          // may still be running, so it is never replayed. Its backend is not
+          // marked down either: a slow backend is not a dead one.
+          if (error instanceof GatewayCallTimeout) throw error.error;
           lastError = error;
           logger.warn(`Attempt ${attempt + 1} to call tool '${requestedExposedName}' failed: ${error.message}`);
 
@@ -354,6 +414,46 @@ export const forwardToolCall = async (inst: InstanceContext, request: any, audit
   // Ensure a structured McpError is returned to the client
   throw gatewayError(lastError?.code || -32000, errorMessage, lastError?.data);
 };
+
+/** Extra time on the SDK's own request timer, so the gateway's clock always fires first. */
+const SDK_TIMEOUT_BACKSTOP_MS = 5_000;
+
+/** Carries the gateway's timeout error out of the attempt, past the retry handling. */
+class GatewayCallTimeout extends Error {
+  constructor(readonly error: ProtocolError) { super(error.message); }
+}
+
+/**
+ * One attempt's clock: aborts `signal` when the backend has not answered
+ * within timeoutMs since the start or its last progress report, or when the
+ * attempt reaches maxTotalMs. `expired` says which, and when.
+ */
+function callClock(limits: CallTimeout) {
+  const controller = new AbortController();
+  const startedAt = Date.now();
+  let timer: NodeJS.Timeout | undefined;
+  let stopped = false;
+  const clock = {
+    signal: controller.signal,
+    expired: undefined as CallTimedOut | undefined,
+    progress: () => arm(),
+    stop: () => { stopped = true; if (timer) clearTimeout(timer); },
+  };
+  const arm = () => {
+    if (stopped || clock.expired) return;
+    if (timer) clearTimeout(timer);
+    const elapsed = Date.now() - startedAt;
+    const leftInTotal = limits.maxTotalMs - elapsed;
+    const limit: CallTimedOut["limit"] = leftInTotal < limits.timeoutMs ? 'maxTotal' : 'timeout';
+    timer = setTimeout(() => {
+      if (stopped) return;
+      clock.expired = { afterMs: Date.now() - startedAt, limit, timeoutMs: limits.timeoutMs, maxTotalMs: limits.maxTotalMs, source: limits.source };
+      controller.abort(new Error(`Patchbay Gateway call timeout (${limit})`));
+    }, Math.max(0, Math.min(limits.timeoutMs, leftInTotal)));
+  };
+  arm();
+  return clock;
+}
 
 /** The error for a failed call that is not replayed because the tool is not classed read. */
 const notRetriedError = (exposedName: string, error: any): ProtocolError => {

@@ -95,6 +95,12 @@ export interface ToolCallAuditEntry {
    * `definition-changed`, `denied`, `backend-down`, `trifecta`.
    */
   retryRefused?: string;
+  /**
+   * The gateway stopped waiting for the backend (callTimeout.ts): after how
+   * long, which limit, the limits and where the timeout came from. The
+   * backend may still be running the call.
+   */
+  timedOut?: { afterMs: number; limit: string; timeoutMs: number; maxTotalMs: number; source: string };
 }
 
 function currentFile(): string {
@@ -204,6 +210,7 @@ export function recordToolCall(entry: ToolCallAuditEntry): void {
     ...(entry.meta ? { meta: entry.meta } : {}),
     ...(entry.attempts !== undefined ? { attempts: entry.attempts } : {}),
     ...(entry.retryRefused ? { retryRefused: entry.retryRefused } : {}),
+    ...(entry.timedOut ? { timedOut: entry.timedOut } : {}),
     ...(LOG_ARGUMENTS ? { arguments: entry.arguments ?? null } : {}),
   }) + '\n';
 

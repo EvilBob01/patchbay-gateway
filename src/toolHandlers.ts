@@ -194,6 +194,7 @@ export function registerToolHandlers(server: Server, inst: InstanceContext): voi
       ...(audit.meta ? { meta: audit.meta } : {}),
       ...(audit.attempts !== undefined ? { attempts: audit.attempts } : {}),
       ...(audit.retryRefused ? { retryRefused: audit.retryRefused } : {}),
+      ...(audit.timedOut ? { timedOut: audit.timedOut } : {}),
     });
 
     try {

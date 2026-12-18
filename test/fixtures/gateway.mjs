@@ -24,7 +24,7 @@ export const who = (username, extra = {}) => ({ kind: 'user', username, source: 
  * Start a gateway. Returns the mcp-proxy module (P), a session() opener, an
  * audit reader and stop().
  */
-export async function startGateway({ servers, policy, prefix = 'gw-', env = {}, pins }) {
+export async function startGateway({ servers, policy, prefix = 'gw-', env = {}, pins, proxy }) {
   const dir = mkdtempSync(path.join(tmpdir(), prefix));
   mkdirSync(path.join(dir, 'config'));
   const auditDir = path.join(dir, 'audit');
@@ -41,7 +41,7 @@ export async function startGateway({ servers, policy, prefix = 'gw-', env = {}, 
   Object.assign(process.env, env);
   if (pins) writeFileSync(process.env.MCP_TOOL_PINS_PATH, JSON.stringify(pins));
   if (process.env.PINS_RAW !== undefined) writeFileSync(process.env.MCP_TOOL_PINS_PATH, process.env.PINS_RAW);
-  writeFileSync(path.join(dir, 'config', 'mcp_server.json'), JSON.stringify({ mcpServers: servers }));
+  writeFileSync(path.join(dir, 'config', 'mcp_server.json'), JSON.stringify({ mcpServers: servers, ...(proxy ? { proxy } : {}) }));
   if (policy) writeFileSync(process.env.MCP_TOOL_POLICY_PATH, JSON.stringify(policy));
 
   const cwd = process.cwd();

@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.3.1 (2026-12-18)
+
+### Added
+
+- **The backend tool-call timeout is configurable, and says what happened.**
+  Every `tools/call` used to be cut at the SDK's fixed 60 s with a bare
+  "Request timed out", even on ssh-mcp backends started with
+  `--timeout=600000`, while the command kept running on the host. Now the
+  limit is `callTimeoutMs` on the backend (also in the Servers tab, in
+  seconds), else an ssh-mcp backend's own `--timeout` plus 5 s, else
+  `proxy.toolCallTimeoutMs`, else 60 s. Progress reported by the backend
+  restarts the wait, up to `proxy.toolCallMaxTotalMs` (default 1 h). When the
+  gateway gives up it cancels the request and tells the client, in error
+  `-32001`, that it timed out after N s and that the command may still be
+  running on the backend; the audit line carries the same message and a
+  `timedOut` object. Such a call is no longer retried, and changing a
+  timeout does not reconnect the backend. Values outside 1 s to 1 h are
+  refused by the admin UI and ignored (with a warning) in the file. See
+  docs/configuration.md, "Backend tool-call timeout".
+
+### Changed
+
+- **The Add Server wizard's Back / Next / Finish buttons are at the top**,
+  above the step, with the wizard's error line under them, so a long step no
+  longer has to be scrolled to move on.
+
 ## 1.3.0 (2026-12-08)
 
 ### Added

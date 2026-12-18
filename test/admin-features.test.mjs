@@ -312,6 +312,27 @@ test('server config: a save from a copy older than the file is refused (409) and
   assert.equal((await gw.request('POST', '/admin/config', edited)).status, 200);
 });
 
+test('server config: a save with an unusable call timeout is refused (400) and the file is untouched', async (t) => {
+  const gw = await startGateway({ ENABLE_ADMIN_UI: 'true', ADMIN_PASSWORD: PASSWORD });
+  t.after(gw.stop);
+  assert.equal((await gw.login()).status, 200);
+  const file = path.join(gw.dir, 'config', 'mcp_server.json');
+  const before = readFileSync(file, 'utf-8');
+  const box = { type: 'stdio', command: 'npx', args: ['ssh-mcp', '-y', '--'] };
+  for (const bad of [
+    { mcpServers: { box: { ...box, callTimeoutMs: 0 } } },
+    { mcpServers: { box: { ...box, callTimeoutMs: '600000' } } },
+    { mcpServers: { box }, proxy: { toolCallTimeoutMs: 7200000 } },
+  ]) {
+    const r = await gw.request('POST', '/admin/config', bad);
+    assert.equal(r.status, 400, JSON.stringify(bad));
+    assert.match(r.json.error, /^Invalid call timeout: (mcpServers\.box\.callTimeoutMs|proxy\.toolCallTimeoutMs) must be/);
+  }
+  assert.equal(readFileSync(file, 'utf-8'), before);
+  const ok = await gw.request('POST', '/admin/config', { mcpServers: { box: { ...box, callTimeoutMs: 600000 } }, proxy: { toolCallTimeoutMs: 90000 } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+});
+
 test('tool config and tool policy: stale saves are refused (409), a missing file has revision "none"', async (t) => {
   const gw = await startGateway({ ENABLE_ADMIN_UI: 'true', ADMIN_PASSWORD: PASSWORD });
   t.after(gw.stop);

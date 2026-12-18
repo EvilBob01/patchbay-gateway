@@ -403,6 +403,15 @@
                     <span class="wstep" data-step="4">4 · Review</span>
                 </div>
 
+                <!-- Actions at the top so Back/Next/Finish need no scrolling -->
+                <div class="wizard-actions">
+                    <button type="button" id="wz-back" class="config-button" style="visibility:hidden;">← Back</button>
+                    <span class="wizard-spacer"></span>
+                    <button type="button" id="wz-next">Next →</button>
+                    <button type="button" id="wz-finish" class="installer-button" style="display:none;">Finish &amp; Save</button>
+                </div>
+                <p id="wizard-error" class="error-message"></p>
+
                 <!-- Step 1: type + name -->
                 <div class="wizard-pane" data-pane="1">
                     <label>What are you connecting to?</label>
@@ -487,13 +496,6 @@
                     <p class="wizard-hint">Clicking Finish saves the configuration and reloads the gateway.</p>
                 </div>
 
-                <div class="wizard-actions">
-                    <button type="button" id="wz-back" class="config-button" style="visibility:hidden;">← Back</button>
-                    <span class="wizard-spacer"></span>
-                    <button type="button" id="wz-next">Next →</button>
-                    <button type="button" id="wz-finish" class="installer-button" style="display:none;">Finish &amp; Save</button>
-                </div>
-                <p id="wizard-error" class="error-message"></p>
             </div>
         </div>
 

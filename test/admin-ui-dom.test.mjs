@@ -708,3 +708,34 @@ for (const t of TABS) {
     }
   });
 }
+
+// Call timeout (callTimeout.ts): seconds in the form, callTimeoutMs in the file.
+test('Servers tab: call timeout round-trips, edits in seconds, clears, and refuses a bad value', async () => {
+  const { maskConfigSecrets, mergeConfigSecrets } = await import('../build/configSecrets.js');
+  const stored = () => ({ mcpServers: {
+    slow: { type: 'stdio', command: 'node', args: ['s.js'], callTimeoutMs: 600000 },
+    bare: { type: 'stdio', command: 'node', args: ['b.js'] },
+  } });
+  const run = async (edit) => {
+    const p = page(echoSave);
+    p.w.currentServerConfig = maskConfigSecrets(stored());
+    p.w.renderServerConfig(p.w.currentServerConfig);
+    edit(p);
+    const body = await save(p);
+    return { p, saved: body && mergeConfigSecrets(body, stored()).mcpServers };
+  };
+  const input = (p, key) => entryOf(p, key).querySelector('.server-call-timeout-input');
+
+  let { saved } = await run((p) => assert.equal(input(p, 'slow').value, '600'));
+  assert.deepEqual(saved, stored().mcpServers, 'unchanged save keeps it, adds none');
+
+  ({ saved } = await run((p) => { input(p, 'slow').value = ''; input(p, 'bare').value = '90'; }));
+  assert.ok(!('callTimeoutMs' in saved.slow), 'cleared stays cleared');
+  assert.equal(saved.bare.callTimeoutMs, 90000);
+
+  for (const bad of ['0', '3601', '-5']) {
+    const r = await run((p) => { input(p, 'bare').value = bad; });
+    assert.equal(r.saved, undefined, `${bad} was saved`);
+    assert.match(r.p.doc.getElementById('save-status').textContent, /Call timeout for "bare" must be from 1 to 3600 seconds/);
+  }
+});

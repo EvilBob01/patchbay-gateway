@@ -217,6 +217,7 @@ function renderServerEntry(key, serverConf, startExpanded = false) {
         <div><label>Display Name:</label><input type="text" class="server-name-input"></div>
         <div><label class="inline-label" title="List only an activate meta-tool for this backend until a session activates it; the gateway search_tools / call_read / call_write reach it meanwhile"><input type="checkbox" class="server-lazy-input"> Lazy: hide its tools until a session activates them</label></div>
         <div><label>Description (one line, shown in the lazy meta-tools):</label><input type="text" class="server-description-input"></div>
+        <div><label title="How long the gateway waits for this backend to answer one tool call before it gives up (the timer restarts when the backend reports progress). Blank: an ssh-mcp backend's own --timeout plus 5 s, else the gateway default (proxy.toolCallTimeoutMs, 60 s).">Call timeout in seconds (blank = default, 1 to 3600):</label><input type="number" min="1" max="3600" step="any" class="server-call-timeout-input" placeholder="default"></div>
     `;
 
     let installDirValue = '';
@@ -265,6 +266,7 @@ function renderServerEntry(key, serverConf, startExpanded = false) {
     setValue('.server-name-input', serverConf.name);
     detailsDiv.querySelector('.server-lazy-input').checked = serverConf.lazy === true;
     setValue('.server-description-input', serverConf.description);
+    setValue('.server-call-timeout-input', typeof serverConf.callTimeoutMs === 'number' ? serverConf.callTimeoutMs / 1000 : '');
     if (type === 'sse' || type === 'http') {
         setValue('.server-url-input', serverConf.url);
         setValue('.server-apikey-input', serverConf.apiKey);
@@ -573,7 +575,7 @@ async function handleInstallClick(serverKey) {
 
 // Every backend field the Servers form edits, for any transport. On save these
 // come from the form only; every other field is carried over unchanged.
-const FORM_MANAGED_FIELDS = ['name', 'active', 'type', 'lazy', 'description', 'url', 'apiKey', 'bearerToken',
+const FORM_MANAGED_FIELDS = ['name', 'active', 'type', 'lazy', 'description', 'callTimeoutMs', 'url', 'apiKey', 'bearerToken',
     'command', 'args', 'env', 'installDirectory', 'installCommands'];
 
 function initializeServerSaveListener() {
@@ -643,6 +645,18 @@ function initializeServerSaveListener() {
             if (lazyInput && lazyInput.checked) serverData.lazy = true;
             const description = descriptionInput ? descriptionInput.value.trim() : '';
             if (description) serverData.description = description;
+            // Seconds in the form, milliseconds in the config (callTimeoutMs).
+            const callTimeoutInput = entryDiv.querySelector('.server-call-timeout-input');
+            const callTimeoutText = callTimeoutInput ? callTimeoutInput.value.trim() : '';
+            if (callTimeoutText) {
+                const ms = Math.round(Number(callTimeoutText) * 1000);
+                if (!Number.isFinite(ms) || ms < 1000 || ms > 3600000) {
+                    isValid = false; errorMsg = `Call timeout for "${newKey}" must be from 1 to 3600 seconds.`;
+                    callTimeoutInput.style.border = '1px solid red'; return;
+                }
+                callTimeoutInput.style.border = '';
+                serverData.callTimeoutMs = ms;
+            } else if (callTimeoutInput) { callTimeoutInput.style.border = ''; }
 
             if (serverType === 'sse' || serverType === 'http') {
                 serverData.url = urlInput.value.trim();
