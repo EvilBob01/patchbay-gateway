@@ -39,3 +39,16 @@ test('two tabs of one login both get install-runner events; closing one keeps th
   assert.doesNotMatch(gw.output(), /No active admin SSE connection found/);
   await tabB.close();
 });
+
+test('the keep-alive is an event a page can see', { timeout: 60_000 }, async (t) => {
+  // The interval of 25 s, shortened in the gateway's own process.
+  const preload = `const real = globalThis.setInterval; globalThis.setInterval = (fn, ms, ...a) => real(fn, ms === 25000 ? 50 : ms, ...a);`;
+  const gw = await startHttpGateway({ ENABLE_ADMIN_UI: 'true', ADMIN_PASSWORD: PASSWORD,
+    NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(preload)}` }, { prefix: 'admin-sse-' });
+  t.after(gw.stop);
+  assert.equal((await gw.login()).status, 200);
+  const tab = await gw.openStream('/admin/sse/updates');
+  // Without data a browser does not deliver an event.
+  assert.equal((await tab.waitFor('keep_alive')).data, '{}');
+  await tab.close();
+});

@@ -2,3 +2,6 @@
 *.sh text eol=lf
 *.service text eol=lf
 scripts/git-hooks/* text eol=lf
+
+# Vendored upstream ssh-mcp: byte-exact, hashed in UPSTREAM-FILES.sha256; no eol conversion.
+backends/ssh-mcp/** -text

@@ -148,8 +148,12 @@ export async function startHttpGateway(env = {}, { mcpServers = {}, prefix = 'ht
     }
     await exited;
     // A grandchild can still hold the directory for a moment after the
-    // gateway exits; retry briefly instead of failing the file.
-    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    // gateway exits; retry briefly instead of failing the file. In a loop of our
+    // own: rmSync's maxRetries does not wait when the directory itself is EBUSY.
+    for (let attempt = 1; ; attempt++) {
+      try { rmSync(dir, { recursive: true, force: true }); break; } catch (e) { if (attempt === 25) throw e; }
+      await new Promise(r => setTimeout(r, 200));
+    }
   }
   return { request, login, mcpInitialize, openStream, stop, dir, base, port, output: () => output };
 }

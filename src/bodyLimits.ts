@@ -10,7 +10,7 @@
 //                              SDK's own default, so the gateway's parser and
 //                              the SDK's maxRequestBodySize agree.
 import express from 'express';
-import type { Request, Response } from 'express';
+import type { Request, RequestHandler, Response } from 'express';
 import { logger } from './logger.js';
 
 /** Default MCP body limit, MiB. The SDK's DEFAULT_MAX_REQUEST_BODY_SIZE is 4 MiB too. */
@@ -18,6 +18,13 @@ export const DEFAULT_MCP_MAX_BODY_MB = 4;
 
 /** Admin API body limit: express's default, as before (configs are a few KB; the import preview says the same). */
 export const ADMIN_MAX_BODY = '100kb';
+
+/**
+ * POST /admin/ssh-rules alone: the largest rules file ssh-mcp reads (256 KiB,
+ * MAX_RULES_FILE_BYTES) plus room for JSON written differently in the request
+ * than in the file. The file limit itself is checked on save (sshRules.ts).
+ */
+export const SSH_RULES_MAX_BODY = (256 + 64) * 1024;
 
 /**
  * The MCP body limit in bytes, from PATCHBAY_MCP_MAX_BODY_MB (a positive
@@ -66,4 +73,23 @@ export function createMcpBodyParser(maxBytes: number): (req: Request, res: Respo
 /** Admin API parsers (JSON and form-encoded), with the small admin limit. */
 export function createAdminBodyParsers() {
   return [express.json({ limit: ADMIN_MAX_BODY }), express.urlencoded({ extended: true, limit: ADMIN_MAX_BODY })];
+}
+
+/**
+ * JSON parser for POST /admin/ssh-rules, with its larger limit. Answers a body
+ * it cannot read itself, as JSON the admin page can show. Use it only for a
+ * logged-in admin session.
+ */
+export function createSshRulesBodyParser(): RequestHandler {
+  const json = express.json({ limit: SSH_RULES_MAX_BODY });
+  return (req, res, next) => json(req, res, (err?: any) => {
+    if (!err) return next();
+    if (err.type === 'entity.too.large') {
+      res.status(413).json({ error: 'The SSH rules are too large: ssh_rules.json can be at most 256 KiB. Remove or shorten custom rules first.' });
+    } else if (err.type === 'entity.parse.failed') {
+      res.status(400).json({ error: 'The request body is not valid JSON.' });
+    } else {
+      next(err);
+    }
+  });
 }

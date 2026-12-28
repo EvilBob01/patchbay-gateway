@@ -124,11 +124,24 @@ For people who should not have to install Node.js or edit JSON, the Users tab's
 | `Install.bat`, `install.ps1` | The installer |
 | `README.txt` | Instructions for the user |
 
-The user unzips it and double-clicks `Install.bat`. The script copies the runtime into
-a folder under `%LOCALAPPDATA%`, backs up any existing `claude_desktop_config.json` to
-`.bak`, merges one server entry into it (other entries are left alone) and asks them
-to restart Claude Desktop. Nothing is downloaded on the client. Windows SmartScreen may
-warn because the script is unsigned (**More info → Run anyway**).
+The user quits Claude Desktop, unzips the bundle and double-clicks `Install.bat`. The
+script copies the runtime into a folder under `%LOCALAPPDATA%`, backs up any existing
+`claude_desktop_config.json` to a dated `.bak` next to it, merges one server entry into
+it (other entries are left alone), says which file it changed and asks them to restart
+Claude Desktop. Nothing is downloaded on the client. Windows SmartScreen may warn
+because the script is unsigned (**More info → Run anyway**).
+
+Claude Desktop keeps that config in one of three folders, depending on the version:
+
+| Folder | Used by |
+|---|---|
+| `%LOCALAPPDATA%\Claude-Data\<package>\` | Microsoft Store version, once it has moved its data |
+| `%LOCALAPPDATA%\Packages\<package>\LocalCache\Roaming\Claude\` | Microsoft Store version, private copy |
+| `%APPDATA%\Claude\` | Normal version, and a Store version that has not moved |
+
+The script changes the first of these it finds, plus any other that is in use, so on
+such a PC the user's token is in more than one file. If a config can't be read, it
+stops without changing any of them.
 
 The gateway URL inside the bundle comes from the host name the admin used to open the
 admin UI, so download it from the address users will connect to. The bundle contains

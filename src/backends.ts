@@ -6,6 +6,8 @@ import { Server, Tool, Prompt, Resource, ProtocolError, SdkErrorCode } from "@mo
 import { gatewayError, backendErrorKind } from './mcpErrors.js';
 import { createClients, ConnectedClient, reconnectSingleClient } from './client.js';
 import { logger } from './logger.js';
+import { configPath } from './paths.js';
+import { withFileLock } from './fileRevision.js';
 import { Config, loadConfig, TransportConfig, ToolConfig, loadToolConfig, DEFAULT_SERVER_TOOLNAME_SEPERATOR, isRequiredConfig, isProbeConfig } from './config.js';
 import { recordToolPinEvent, recordBackendEvent } from './audit.js';
 import { BackendSupervisor, BACKEND_UNAVAILABLE_CODE, unavailableMessage, replaceLabel, type BackendStatus, type BackendTransition, type ReplaceCause } from './backendHealth.js';
@@ -568,20 +570,38 @@ function hookBackendListChanged(connectedClient: ConnectedClient): void {
 }
 
 /**
- * Apply a (re)loaded config. One reload at a time, holding the connection lock
- * of every backend it may touch (configured before or after), so no reconnect
- * runs alongside it.
+ * Run `fn` while no reload runs. Lock order: this one, then the config file's
+ * (withFileLock), then ssh_rules.json's, then the backends' connection locks.
+ * Not re-entrant: `fn` must not start a reload.
  */
+export const withReloadLock = <T>(fn: () => Promise<T>): Promise<T> => withBackendLock(RELOAD_LOCK, fn);
+
+/** Apply a config, holding the connection lock of every backend it may touch
+ * (configured before or after), so no reconnect runs alongside it. */
+function applyUnderBackendLocks(newServerConfig: Config, newToolConfig: ToolConfig): Promise<void> {
+    const names = [
+        ...Object.keys(newServerConfig.mcpServers || {}),
+        ...Object.keys(currentActiveServersConfig),
+        ...currentConnectedClients.map(c => c.name),
+        ...backendHealth.list().map(s => s.backend),
+    ];
+    return withBackendLocks(names, () => applyBackendConnections(newServerConfig, newToolConfig));
+}
+
+/** Apply a config the caller has loaded: at startup. Later on, use reloadBackends. */
 export const updateBackendConnections = (newServerConfig: Config, newToolConfig: ToolConfig): Promise<void> =>
-    withBackendLock(RELOAD_LOCK, () => {
-        const names = [
-            ...Object.keys(newServerConfig.mcpServers || {}),
-            ...Object.keys(currentActiveServersConfig),
-            ...currentConnectedClients.map(c => c.name),
-            ...backendHealth.list().map(s => s.backend),
-        ];
-        return withBackendLocks(names, () => applyBackendConnections(newServerConfig, newToolConfig));
-    });
+    withReloadLock(() => applyUnderBackendLocks(newServerConfig, newToolConfig));
+
+/**
+ * Load the config files and apply them, one reload at a time. They are read
+ * inside the reload lock: a config read before a save that renamed a backend
+ * would start the old name again, whose SSH rules have moved away. The file
+ * lock keeps a save from being read half written.
+ */
+export const reloadBackends = (): Promise<void> => withReloadLock(async () => {
+    const serverConfig = await withFileLock(configPath('mcp_server.json'), loadConfig);
+    await applyUnderBackendLocks(serverConfig, await loadToolConfig());
+});
 
 async function applyBackendConnections(newServerConfig: Config, newToolConfig: ToolConfig): Promise<void> {
     logger.log("Starting update of backend connections...");
@@ -738,6 +758,43 @@ async function applyBackendConnections(newServerConfig: Config, newToolConfig: T
     logger.log("Backend connections update finished.");
     announceToolListChanged();
 }
+
+/**
+ * Stop the running connections of backends that a config save removes or renames, before
+ * the reload does it, and forget their configuration so nothing brings them back. Only those
+ * whose running configuration `which` accepts. Call inside withReloadLock, or a reload could
+ * start them again. Returns a function that brings them back, for a save that fails after
+ * this; it too belongs inside the same withReloadLock.
+ */
+export const stopBackends = (names: string[], which: (config: TransportConfig) => boolean): Promise<() => void> =>
+    withBackendLocks(names, async () => {
+        const stopped = names.filter(name => {
+            const config = currentConnectedClients.find(c => c.name === name)?.config ?? currentActiveServersConfig[name];
+            return config !== undefined && which(config);
+        });
+        if (!stopped.length) return () => undefined;
+        const configs = Object.fromEntries(stopped.filter(name => currentActiveServersConfig[name]).map(name => [name, currentActiveServersConfig[name]]));
+        currentActiveServersConfig = Object.fromEntries(Object.entries(currentActiveServersConfig).filter(([name]) => !stopped.includes(name)));
+        const clients = currentConnectedClients.filter(c => stopped.includes(c.name));
+        currentConnectedClients = currentConnectedClients.filter(c => !stopped.includes(c.name));
+        for (const [key, value] of toolToClientMap) if (stopped.includes(value.client.name)) toolToClientMap.delete(key);
+        for (const c of clients) {
+            registryDropBackend(resourceRegistry, c.name);
+            registryDropBackend(promptRegistry, c.name);
+        }
+        for (const name of stopped) backendHealth.forget(name);
+        toolMapVersion++; // before the wait: the caches built on the map must not offer these tools meanwhile
+        await Promise.all(clients.map(c => retire(c).catch((error: any) => logger.error(`Error stopping backend ${c.name}: ${error?.message || error}`))));
+        configureTrifecta(currentActiveServersConfig, currentSeparator);
+        logger.log(`Stopped until the next reload: ${stopped.join(', ')}`);
+        announceToolListChanged();
+        return () => {
+            currentActiveServersConfig = { ...currentActiveServersConfig, ...configs };
+            configureTrifecta(currentActiveServersConfig, currentSeparator);
+            // The supervisor connects them, through the same path as after a crash.
+            for (const name of Object.keys(configs)) backendHealth.reportConnectFailed(name, 'stopped for a config save that failed');
+        };
+    });
 
 /**
  * Reconnect one backend now (the SSE per-call reconnect, the mailbox editor).

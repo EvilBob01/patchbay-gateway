@@ -484,6 +484,26 @@ async function forceSave(p, id) {
   await flush(); await flush();
 }
 
+test('Servers tab: a save without a usable answer says that it may have been saved, a failed one why; both stay up', async () => {
+  const cases = [
+    [async () => { throw new TypeError('Failed to fetch'); }, /no usable answer.*Failed to fetch.*may have been saved.*reload/i],
+    [async () => ({ ok: false, status: 504, statusText: 'Gateway Timeout', headers: { get: () => null }, json: async () => JSON.parse('<html>') }), /no usable answer.*may have been saved/i],
+    [async () => ({ ok: false, status: 500, statusText: '', headers: { get: () => null }, json: async () => ({ error: 'Nothing was saved: disk full' }) }), /^Error saving: Nothing was saved: disk full$/],
+  ];
+  for (const [answer, text] of cases) {
+    const p = page();
+    const reloads = [];
+    p.w.triggerReload = async () => { reloads.push(1); };
+    const timers = [];
+    p.w.setTimeout = (f, ms) => { timers.push(ms); };
+    p.w.fetch = answer;
+    p.w.currentServerConfig = { mcpServers: {} };
+    await save(p);
+    assert.match(p.doc.getElementById('save-status').textContent, text);
+    assert.deepEqual([reloads, timers], [[], []]);
+  }
+});
+
 test('Servers tab: no save after a failed first load, a failed reload, a pending load, or a load without a revision', async () => {
   const cases = [
     ['failed first load', async (p, state) => { state.get = () => fail; await p.w.loadServerConfig(); }],
@@ -738,4 +758,459 @@ test('Servers tab: call timeout round-trips, edits in seconds, clears, and refus
     assert.equal(r.saved, undefined, `${bad} was saved`);
     assert.match(r.p.doc.getElementById('save-status').textContent, /Call timeout for "bare" must be from 1 to 3600 seconds/);
   }
+});
+
+// --- Add Server wizard: Custom command ---
+async function wizard(plugins) {
+  const html = readFileSync(path.join(PUBLIC, 'index.html'), 'utf8').replace(/<script[^>]*src=[^>]*><\/script>/g, '');
+  const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'http://127.0.0.1/admin/' });
+  const w = dom.window;
+  w.eval(readFileSync(path.join(PUBLIC, 'wizard.js'), 'utf8'));
+  const doc = w.document;
+  const $ = (id) => doc.getElementById(id);
+  const click = (id) => $(id).dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+  const pickType = (t) => {
+    const r = doc.querySelector(`input[name="wz-type"][value="${t}"]`);
+    r.checked = true;
+    r.dispatchEvent(new w.Event('change', { bubbles: true }));
+  };
+  const entered = [];
+  w.renderServerEntry = (key, conf) => entered.push({ key, conf });
+  // admin.js is not loaded here: report the server list as loaded so Finish goes on.
+  w.serverSaveBlockedReason = () => '';
+  doc.getElementById('save-config-button') || doc.body.insertAdjacentHTML('beforeend', '<button id="save-config-button"></button>');
+  if (doc.readyState === "loading") await new Promise((r) => doc.addEventListener("DOMContentLoaded", r));
+  if (plugins) w.fetch = async (url) => ({ ok: url === '/admin/plugins', json: async () => ({ plugins }) });
+  w.openWizard();
+  await new Promise((r) => setTimeout(r, 0));
+  return { w, doc, $, click, pickType, entered };
+}
+
+test('Wizard: Custom command builds a stdio entry with one argument per line', async () => {
+  const t = await wizard();
+  t.pickType('custom');
+  t.$('wz-name').value = 'tool1';
+  t.click('wz-next');
+  assert.equal(t.$('wizard-error').textContent, '');
+  t.$('wz-custom-command').value = ' node ';
+  t.$('wz-custom-args').value = '/opt/x/index.js\r\n--name "Site A (lab)"\n\n  --verbose  \n';
+  t.$('wz-custom-env').value = 'API_TOKEN=s3cret=1\nnot a pair\n  MODE = fast \n';
+  t.$('wz-custom-dir').value = ' /opt/x ';
+  t.click('wz-next'); t.click('wz-next');
+  t.click('wz-finish');
+  assert.equal(t.entered.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(t.entered[0])), {
+    key: 'tool1',
+    conf: {
+      type: 'stdio', name: 'tool1', active: true, command: 'node',
+      args: ['/opt/x/index.js', '--name "Site A (lab)"', '--verbose'],
+      env: { API_TOKEN: 's3cret=1', MODE: 'fast ' },
+      installDirectory: '/opt/x',
+    },
+  });
+});
+
+test('Wizard: Custom command requires a command', async () => {
+  const t = await wizard();
+  t.pickType('custom');
+  t.$('wz-name').value = 'tool1';
+  t.click('wz-next');
+  t.$('wz-custom-command').value = '   ';
+  t.click('wz-next');
+  assert.match(t.$('wizard-error').textContent, /command/i);
+  assert.equal(t.doc.querySelector('.wizard-pane[data-pane="2"]').style.display, 'block', 'stays on step 2');
+});
+
+test('Wizard: Custom command review hides env values; the saved entry keeps them', async () => {
+  const t = await wizard();
+  t.pickType('custom');
+  t.$('wz-name').value = 'tool1';
+  t.click('wz-next');
+  t.$('wz-custom-command').value = 'node';
+  t.$('wz-custom-env').value = 'API_TOKEN=hunter2';
+  t.click('wz-next'); t.click('wz-next');
+  const review = t.$('wz-review').value;
+  assert.ok(review.includes('API_TOKEN'), 'key shown');
+  assert.ok(!review.includes('hunter2'), 'value not shown');
+  t.click('wz-finish');
+  assert.equal(t.entered[0].conf.env.API_TOKEN, 'hunter2');
+});
+
+test('Wizard: Custom command fields show only for that type and reset on reopen', async () => {
+  const t = await wizard();
+  const shown = () => t.doc.querySelector('.wz-custom-fields').style.display;
+  assert.equal(shown(), 'none');
+  t.pickType('custom');
+  assert.equal(shown(), 'block');
+  assert.equal(t.doc.querySelector('.wz-npm-fields').style.display, 'none');
+  t.$('wz-custom-command').value = 'node';
+  t.$('wz-custom-args').value = 'a';
+  t.w.openWizard();
+  assert.equal(t.$('wz-custom-command').value, '');
+  assert.equal(t.$('wz-custom-args').value, '');
+  assert.equal(t.doc.querySelector('input[name="wz-type"]:checked').value, 'ssh');
+});
+
+// --- Add Server wizard: installed backend plugins ---
+const GAM = {
+  schema: 1, id: 'positron-gam', title: 'Positron GAM', description: 'Positron GAM over SSH (prompt-driven CLI)',
+  defaultName: 'gam', version: '0.1.1', pluginDir: '/opt/patchbay-backends/cli-mcp/0.1.1',
+  command: 'node',
+  args: ['{pluginDir}/index.js', '--host', '{host}', '--user', '{user}', '--name', 'Positron GAM ({host})',
+    { when: 'port', args: ['--port', '{port}'] }],
+  env: { CLI_MCP_PASSWORD: '{password}' },
+  installDirectory: '{pluginDir}',
+  fields: [
+    { id: 'host', label: 'Device IP', type: 'text', required: true },
+    { id: 'user', label: 'Username', type: 'text', required: true, default: 'admin' },
+    { id: 'port', label: 'SSH port', type: 'number', required: false },
+    { id: 'password', label: 'Password', type: 'password', required: true },
+  ],
+};
+
+test('Wizard: an installed plugin is its own type choice, built from its manifest', async () => {
+  const t = await wizard([GAM]);
+  const radio = t.doc.querySelector('input[name="wz-type"][value="plugin:positron-gam"]');
+  assert.ok(radio, 'plugin offered as a choice');
+  assert.match(radio.closest('label').textContent, /Positron GAM/);
+  t.pickType('plugin:positron-gam');
+  assert.equal(t.$('wz-name').value, 'gam', 'name defaults from the manifest');
+  t.click('wz-next');
+  assert.equal(t.doc.querySelector('.wz-plugin-fields').style.display, 'block');
+  assert.equal(t.doc.querySelector('.wz-custom-fields').style.display, 'none');
+  assert.equal(t.$('wz-pf-user').value, 'admin', 'field default');
+  assert.equal(t.$('wz-pf-password').type, 'password');
+  t.$('wz-pf-host').value = '192.0.2.9';
+  t.$('wz-pf-password').value = 'hunter2';
+  t.click('wz-next'); t.click('wz-next');
+  const review = t.$('wz-review').value;
+  assert.ok(!review.includes('hunter2'), 'secret not in the review');
+  assert.ok(review.includes('192.0.2.9'));
+  t.click('wz-finish');
+  assert.deepEqual(JSON.parse(JSON.stringify(t.entered[0])), {
+    key: 'gam',
+    conf: {
+      type: 'stdio', name: 'gam', active: true, command: 'node',
+      args: ['/opt/patchbay-backends/cli-mcp/0.1.1/index.js', '--host', '192.0.2.9', '--user', 'admin', '--name', 'Positron GAM (192.0.2.9)'],
+      env: { CLI_MCP_PASSWORD: 'hunter2' },
+      installDirectory: '/opt/patchbay-backends/cli-mcp/0.1.1',
+    },
+  });
+});
+
+test('Wizard: plugin required fields are enforced; an optional group appears when filled', async () => {
+  const t = await wizard([GAM]);
+  t.pickType('plugin:positron-gam');
+  t.click('wz-next');
+  t.$('wz-pf-password').value = 'x';
+  t.click('wz-next');
+  assert.match(t.$('wizard-error').textContent, /Device IP/);
+  t.$('wz-pf-host').value = '192.0.2.9';
+  t.$('wz-pf-port').value = '2222';
+  t.click('wz-next'); t.click('wz-next'); t.click('wz-finish');
+  assert.deepEqual(JSON.parse(JSON.stringify(t.entered[0].conf.args.slice(-2))), ['--port', '2222']);
+});
+
+test('Wizard: manifest text is shown as text, and no plugins leaves the built-in choices alone', async () => {
+  const evil = { ...GAM, id: 'evil', title: '<img src=x onerror="window.__pwned=1">', description: '</small><script>window.__pwned=2</script>' };
+  const t = await wizard([evil]);
+  assert.equal(t.doc.querySelector('.wz-plugin-choice img'), null);
+  assert.equal(t.doc.querySelector('.wz-plugin-choice script'), null);
+  const none = await wizard([]);
+  assert.deepEqual(
+    [...none.doc.querySelectorAll('input[name="wz-type"]')].map((r) => r.value),
+    ['ssh', 'npm', 'custom', 'sse', 'http'],
+  );
+});
+
+// --- Servers tab: ssh-mcp backends that don't run the bundled copy ---
+const BUNDLED = '/opt/patchbay/backends/ssh-mcp/build/index.js';
+const SSH_FLAGS = ['--host=192.0.2.40', '--user=root', '--key=/keys/a b/id', '--timeout=600000', '--group=dev', '--disableApproval', '--', '--legacy-algorithms'];
+
+/** The Servers tab with these servers; the bundled copy is built unless `features` says otherwise. */
+function bundledPage(servers, features = {}, routes = echoSave) {
+  const p = page(routes);
+  p.w.adminFeatures = { bundledSshMcp: { built: true, entry: BUNDLED, version: '2.35.0', ...features } };
+  p.w.currentServerConfig = { mcpServers: servers };
+  p.w.serverConfigRevision = 'test-rev';
+  p.w.renderServerConfig(p.w.currentServerConfig);
+  p.w.isServerConfigDirty = false;
+  p.w.initializeServerSaveListener();
+  p.dialogs = [];
+  p.alerts = [];
+  p.yes = true;
+  p.w.confirm = (text) => { p.dialogs.push(text); return p.yes; };
+  p.w.alert = (text) => { p.alerts.push(text); };
+  p.badge = (key) => entryOf(p, key).querySelector('.server-header .ssh-bundled .ssh-badge')?.textContent ?? null;
+  p.button = (key) => entryOf(p, key).querySelector('.switch-bundled-button');
+  p.press = async (key) => { p.button(key).click(); await flush(); await flush(); await flush(); };
+  p.saves = () => p.posts.filter(x => x.url === '/admin/config').map(x => x.body);
+  return p;
+}
+const sshServer = (command, args, more = {}) => ({ type: 'stdio', command, args, ...more });
+
+test('switch to bundled keeps every flag exactly and drops npx/-y/spec/--', async () => {
+  const pinned = '/opt/backends/ssh-mcp/2.19.0/node_modules/ssh-mcp/build/index.js';
+  const forms = [
+    ['npx', ['-y', 'ssh-mcp@2.19.0', '--']], ['npx.cmd', ['--yes', 'ssh-mcp@2.35.0', '--']], ['npx', ['ssh-mcp@2.0.0']],
+    ['npx', ['-y', 'ssh-mcp', '--']], ['npx', ['-y', 'ssh-mcp@latest']],
+    ['node', [pinned]], ['/usr/bin/node', [pinned]], ['C:\\node\\node.exe', ['C:\\b\\node_modules\\ssh-mcp\\build\\index.js']],
+  ];
+  for (const [command, head] of forms) {
+    const label = JSON.stringify([command, ...head]);
+    const env = { SSH_MCP_PASSWORD: 'x  y' };
+    const other = { type: 'stdio', command: 'npx', args: ['-y', 'ssh-mcp@2.19.0', '--', '--host=192.0.2.41'] };
+    const p = bundledPage({ box: sshServer(command, [...head, ...SSH_FLAGS], { env, required: false, callTimeoutMs: 5000 }), other });
+    assert.equal(p.badge('box'), 'not bundled', label);
+    assert.equal(p.button('box').textContent, 'Switch to bundled');
+    await p.press('box');
+    assert.equal(p.saves().length, 1, label);
+    assert.deepEqual(p.saves()[0].mcpServers, { box: { type: 'stdio', command: 'node', args: [BUNDLED, ...SSH_FLAGS], env, required: false, callTimeoutMs: 5000 }, other }, label);
+    assert.equal(p.badge('box'), null, 'no badge once bundled');
+    assert.equal(p.button('box'), null);
+  }
+});
+
+test('switch to bundled: arguments that lines cannot show stay exact', async () => {
+  const odd = ['--host=192.0.2.40', '', '  --user=x ', 'a\nb'];
+  const p = bundledPage({ box: sshServer('npx', ['-y', 'ssh-mcp@2.19.0', '--', ...odd]) });
+  await p.press('box');
+  assert.deepEqual(p.saves()[0].mcpServers.box.args, [BUNDLED, ...odd]);
+});
+
+test('switch to bundled: a shape it does not know gets the badge without a button', () => {
+  const unknown = {
+    wrapper: ['/opt/run-ssh.sh', ['ssh-mcp@2.19.0', '--host=192.0.2.40']], cmd: ['cmd', ['/c', 'npx', '-y', 'ssh-mcp@2.19.0', '--host=192.0.2.40']],
+    v1: ['npx', ['-y', 'ssh-mcp@1.5.0', '--']], newer: ['npx', ['-y', 'ssh-mcp@2.36.0', '--']], v3: ['npx', ['ssh-mcp@3.0.0']], range: ['npx', ['ssh-mcp@^2.19.0']], tag: ['npx', ['ssh-mcp@next']],
+    fork: ['npx', ['-y', '@someone/ssh-mcp@2.19.0']], option: ['npx', ['--registry', 'x', 'ssh-mcp@2.19.0']], pkg: ['npx', ['-p', 'ssh-mcp@2.19.0', 'ssh-mcp']], bare: ['npx', ['-y']],
+    checkout: ['node', ['/src/ssh-mcp/build/index.js']], nodeflag: ['node', ['--inspect', '/x/node_modules/ssh-mcp/build/index.js']], oldpin: ['node', ['/opt/ssh-mcp/1.5.0/node_modules/ssh-mcp/build/index.js']],
+  };
+  const p = bundledPage(Object.fromEntries(Object.entries(unknown).map(([k, [c, a]]) => [k, sshServer(c, a)])));
+  for (const key of Object.keys(unknown)) {
+    assert.equal(p.badge(key), key === 'bare' ? null : 'not bundled', key);
+    assert.equal(p.button(key), null, key);
+  }
+  assert.match(entryOf(p, 'wrapper').querySelector('.ssh-bundled .ssh-badge').title, /by hand/);
+});
+
+test('not-bundled badge: only for ssh-mcp, and only as far as the gateway says what is bundled', () => {
+  const old = sshServer('npx', ['-y', 'ssh-mcp@2.19.0', '--', '--host=192.0.2.40']);
+  const servers = { old, run: sshServer('/usr/bin/node', [BUNDLED, '--host=192.0.2.41']), env: sshServer('/usr/bin/env', ['node', BUNDLED]), else: sshServer('npx', ['-y', 'some-mcp']), web: { type: 'http', url: 'https://192.0.2.1/ssh-mcp/' } };
+  let p = bundledPage(servers);
+  assert.deepEqual(Object.keys(servers).map(k => p.badge(k)), ['not bundled', null, null, null, null]);
+  p = bundledPage({ old }, { built: false });
+  assert.equal(p.badge('old'), 'not bundled');
+  assert.equal(p.button('old'), null, 'nothing to switch to');
+  assert.match(entryOf(p, 'old').querySelector('.ssh-bundled .ssh-badge').title, /not built/);
+  p = bundledPage({ old }, { entry: undefined });
+  assert.equal(p.badge('old'), null, 'an older gateway');
+  // Another path to a copy in backends/ssh-mcp may be a link to the bundled one.
+  p = bundledPage({ link: sshServer('node', ['/srv/current/backends/ssh-mcp/build/index.js']) });
+  assert.equal(p.badge('link'), 'other path');
+  assert.equal(p.button('link'), null);
+});
+
+test('switch to bundled: the dialog says what changes; Cancel changes nothing', async () => {
+  const p = bundledPage({
+    box: sshServer('npx', ['-y', 'ssh-mcp@2.19.0', '--', '--host=192.0.2.40', '--password=hunter2', '--nope', '--group=dev']),
+    any: sshServer('npx', ['-y', 'ssh-mcp', '--', '--host=192.0.2.41', '--legacy-algorithms']),
+  });
+  p.yes = false;
+  await p.press('box');
+  await p.press('any');
+  const [box, any] = p.dialogs;
+  assert.match(box, /^Switch "box" to the ssh-mcp bundled with this gateway \(2\.35\.0\)\?/);
+  assert.match(box, /tools are pinned and may need approval again/);
+  assert.match(box, /refuses more by default: the built-in SSH rules.*protected paths/);
+  assert.match(box, /does not know: --password, --nope\. It will not start/);
+  assert.ok(!box.includes('hunter2'), 'flag names only');
+  assert.match(box, /--legacy-algorithms/);
+  assert.doesNotMatch(box, /no fixed version/);
+  assert.match(any, /no fixed version/);
+  assert.doesNotMatch(any, /does not know|OpenSSH 5/);
+  assert.deepEqual(p.saves(), []);
+  assert.equal(p.w.isServerConfigDirty, false);
+  assert.equal(entryOf(p, 'box').querySelector('.server-command-input').value, 'npx');
+});
+
+test('switch to bundled: the flags it knows are the ones the bundled copy reads', () => {
+  const src = readFileSync(path.join(PUBLIC, '..', 'backends', 'ssh-mcp', 'src', 'cli.ts'), 'utf8');
+  const list = /export const KNOWN_FLAGS = \[([\s\S]*?)\] as const;/.exec(src)[1].replace(/\/\/.*/g, '');
+  const read = [...list.matchAll(/'([^']+)'/g)].map(m => m[1]);
+  assert.ok(read.length > 30);
+  assert.deepEqual([...page().w.BUNDLED_SSH_MCP_FLAGS].sort(), read.sort());
+});
+
+test('switch to bundled: other unsaved edits are not saved along with it', async () => {
+  const p = bundledPage({ box: sshServer('npx', ['-y', 'ssh-mcp@2.19.0', '--', '--host=192.0.2.40']) });
+  const name = entryOf(p, 'box').querySelector('.server-name-input');
+  name.value = 'typed';
+  name.dispatchEvent(new p.w.Event('input', { bubbles: true }));
+  await p.press('box');
+  assert.match(p.alerts[0], /unsaved changes/);
+  assert.deepEqual([p.dialogs, p.saves()], [[], []]);
+  assert.equal(name.value, 'typed');
+});
+
+test('switch to bundled: a refused save puts the entry back', async () => {
+  const args = ['-y', 'ssh-mcp@2.19.0', '--', '--host=192.0.2.40'];
+  const p = bundledPage({ box: sshServer('npx', args) }, {}, { '/admin/config': () => ({ error: 'no' }) });
+  await p.press('box');
+  assert.equal(p.saves().length, 1);
+  assert.match(p.doc.getElementById('save-status').textContent, /Error saving: no/);
+  const e = entryOf(p, 'box');
+  assert.equal(e.querySelector('.server-command-input').value, 'npx');
+  assert.deepEqual([...p.w.ServerArgs.read(e)], args);
+  assert.equal(p.badge('box'), 'not bundled');
+  assert.equal(p.w.isServerConfigDirty, false);
+  assert.ok(p.button('box'), 'can be tried again');
+});
+
+test('switch to bundled: names and paths go in as text', async () => {
+  for (const payload of PAYLOADS) {
+    const p = bundledPage({ [payload]: sshServer('npx', ['ssh-mcp@2.19.0', '--host=' + payload]) }, { entry: '/x/' + payload + '/ssh-mcp/index.js', version: payload });
+    assertNoInjection(p.doc.getElementById('server-list'));
+    const q = bundledPage({ s: sshServer('npx', ['ssh-mcp', '--host=192.0.2.4']) }, { entry: '/x/' + payload });
+    await q.press('s');
+    assertNoInjection(q.doc.getElementById('server-list'));
+    assert.equal(q.saves()[0].mcpServers.s.args[0], '/x/' + payload);
+  }
+});
+
+// --- a switch saves only itself, and the page knows what is not saved ---
+const NPX_SSH = (host) => sshServer('npx', ['-y', 'ssh-mcp@2.19.0', '--', `--host=${host}`]);
+const OTHER = () => ({ type: 'stdio', command: 'npx', args: ['x'] });
+const typeIn = (p, key, cls, value) => {
+  const input = entryOf(p, key).querySelector(cls);
+  input.value = value;
+  input.dispatchEvent(new p.w.Event('input', { bubbles: true }));
+  return input;
+};
+/** The next POST /admin/config is answered (echoed) only when the returned function is called. */
+function holdSave(p, answer = (body) => ({ success: true, config: body })) {
+  const real = p.w.fetch;
+  let release;
+  p.w.fetch = async (url, opts = {}) => {
+    if (url !== '/admin/config' || opts.method !== 'POST') return real(url, opts);
+    p.w.fetch = real;
+    const body = JSON.parse(opts.body);
+    p.posts.push({ url, body });
+    await new Promise(r => { release = r; });
+    return { ok: true, status: 200, statusText: '', headers: { get: () => 'rev-2' }, json: async () => answer(body) };
+  };
+  return async () => { release(); await flush(); await flush(); await flush(); };
+}
+
+test('switch to bundled: an unticked Active box elsewhere counts as an unsaved edit', async () => {
+  const p = bundledPage({ box: NPX_SSH('192.0.2.1'), other: OTHER() });
+  const active = entryOf(p, 'other').querySelector('.server-active-input');
+  active.click();
+  assert.equal(p.w.isServerConfigDirty, true);
+  await p.press('box');
+  assert.match(p.alerts[0], /unsaved changes/);
+  assert.deepEqual([p.dialogs, p.saves()], [[], []]);
+  assert.equal(active.checked, false, 'the edit stays');
+});
+
+test('switch to bundled: the POST is the confirmed config with only this command and args changed', async () => {
+  const servers = { box: { ...NPX_SSH('192.0.2.1'), probe: false }, other: OTHER(), odd: { type: 'weird', x: 1 } };
+  const p = bundledPage(servers);
+  p.w.currentServerConfig.proxy = { a: 1 };
+  // Whatever the form shows, even when nothing marked the page as changed.
+  entryOf(p, 'other').querySelector('.server-active-input').checked = false;
+  entryOf(p, 'box').querySelector('.server-name-input').value = 'unseen';
+  await p.press('box');
+  assert.deepEqual(p.saves(), [{ proxy: { a: 1 }, mcpServers: { ...servers, box: { type: 'stdio', command: 'node', args: [BUNDLED, '--host=192.0.2.1'], probe: false } } }]);
+});
+
+test('switch to bundled: text typed elsewhere while it saves is still there and still unsaved', async () => {
+  const p = bundledPage({ a: NPX_SSH('192.0.2.1'), b: NPX_SSH('192.0.2.2'), c: OTHER() });
+  const release = holdSave(p);
+  await p.press('a');
+  typeIn(p, 'c', '.server-command-input', 'typed');
+  await release();
+  assert.equal(p.saves()[0].mcpServers.c.command, 'npx');
+  assert.equal(entryOf(p, 'c').querySelector('.server-command-input').value, 'typed');
+  assert.equal(p.w.isServerConfigDirty, true);
+  assert.equal(entryOf(p, 'a').querySelector('.server-command-input').value, 'node', 'the switched server shows what is saved');
+  assert.equal(p.badge('a'), null);
+  await p.press('b');
+  assert.match(p.alerts[0], /unsaved changes/);
+  p.doc.getElementById('save-config-button').click();
+  await flush(); await flush();
+  assert.deepEqual(Object.values(p.saves()[1].mcpServers).map(s => s.command), ['node', 'npx', 'typed']);
+  assert.equal(p.w.isServerConfigDirty, false);
+});
+
+test('switch to bundled: a refused save keeps what was typed elsewhere meanwhile, and its mark', async () => {
+  const p = bundledPage({ a: NPX_SSH('192.0.2.1'), c: OTHER() });
+  const release = holdSave(p, () => ({ error: 'no' }));
+  await p.press('a');
+  typeIn(p, 'c', '.server-command-input', 'typed');
+  await release();
+  assert.equal(entryOf(p, 'c').querySelector('.server-command-input').value, 'typed');
+  assert.equal(p.w.isServerConfigDirty, true);
+  assert.equal(entryOf(p, 'a').querySelector('.server-command-input').value, 'npx');
+  assert.equal(entryOf(p, 'a').hasAttribute('inert'), false);
+});
+
+test('switch to bundled: a double click saves once', async () => {
+  const p = bundledPage({ a: NPX_SSH('192.0.2.1') });
+  const b = p.button('a');
+  b.click(); b.click();
+  await flush(); await flush(); await flush();
+  assert.deepEqual([p.saves().length, p.dialogs.length], [1, 1]);
+});
+
+test('Save: edits made while it runs stay on the page and stay unsaved, renames and deletions included', async () => {
+  const p = bundledPage({ a: OTHER(), b: OTHER(), c: OTHER(), d: OTHER() });
+  typeIn(p, 'b', '.server-key-input', 'b2');
+  const release = holdSave(p);
+  p.doc.getElementById('save-config-button').click();
+  await flush();
+  typeIn(p, 'a', '.server-command-input', 'typed');
+  typeIn(p, 'b', '.server-name-input', 'late');
+  entryOf(p, 'c').querySelector('.server-header .delete-button').click();
+  entryOf(p, 'd').querySelector('.add-env-var-button').click();
+  await release();
+  assert.equal(p.w.isServerConfigDirty, true);
+  assert.equal(entryOf(p, 'a').querySelector('.server-command-input').value, 'typed');
+  assert.equal(entryOf(p, 'c'), null);
+  assert.equal(entryOf(p, 'd').querySelectorAll('.env-var-row').length, 1);
+  p.doc.getElementById('save-config-button').click();
+  await flush(); await flush();
+  const servers = p.saves()[1].mcpServers;
+  assert.deepEqual(Object.keys(servers), ['a', 'b2', 'd']);
+  assert.equal(servers.a.command, 'typed');
+  assert.equal(servers.b2.name, 'late');
+  assert.equal('_originalKey' in servers.b2, false, 'the rename is saved already');
+  assert.equal(p.w.isServerConfigDirty, false);
+});
+
+test('Save: a blank added to an environment value while it runs is kept', async () => {
+  const p = bundledPage({ a: { ...OTHER(), env: { TOKEN: 'example-value' } } });
+  const release = holdSave(p, (body) => {
+    const config = structuredClone(body);
+    config.mcpServers.a.env.TOKEN = '********';
+    return { success: true, config };
+  });
+  p.doc.getElementById('save-config-button').click();
+  await flush();
+  typeIn(p, 'a', '.env-value-input', 'example-value ');
+  await release();
+  assert.equal(entryOf(p, 'a').querySelector('.env-value-input').value, 'example-value ');
+  assert.equal(p.w.isServerConfigDirty, true);
+});
+
+test('not-bundled badge: follows the rule of the gateway (isBundledSshMcp)', () => {
+  const shapes = {
+    plain: ['node', [BUNDLED], null], options: ['node', ['--import', '/x.mjs', '--inspect', BUNDLED], null], dashes: ['node', ['--', BUNDLED], null], env: ['/usr/bin/env', ['node', BUNDLED], null],
+    wrapper: ['node', ['/w.js', BUNDLED], 'not bundled'], split: ['/usr/bin/env', ['-S', 'node', BUNDLED], 'not bundled'], upper: ['NODE', [BUNDLED], 'not bundled'], exe: ['node.exe', [BUNDLED], 'not bundled'],
+    value: ['node', ['-r', BUNDLED, '/w.js'], 'not bundled'], later: ['node', ['/w.js', '/srv/backends/ssh-mcp/build/index.js'], 'not bundled'],
+  };
+  const p = bundledPage(Object.fromEntries(Object.entries(shapes).map(([k, [c, a]]) => [k, sshServer(c, a)])));
+  for (const [key, [, , badge]] of Object.entries(shapes)) assert.equal(p.badge(key), badge, key);
+  const win = 'C:\\gw\\backends\\ssh-mcp\\build\\index.js';
+  const q = bundledPage({ w: sshServer('C:\\Program Files\\nodejs\\Node.EXE', ['c:/gw/Backends/ssh-mcp/build/index.js', '--host=192.0.2.1']) }, { entry: win });
+  assert.equal(q.badge('w'), null, 'Windows paths ignore case and slashes');
 });

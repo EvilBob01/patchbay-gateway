@@ -36,6 +36,8 @@
 //   --templates  serve two resource templates, one per page
 // Always: a call whose `command` argument starts with "fail:" returns a result
 // flagged isError whose text is the rest of the command (audit errorText tests).
+// Always: "throw:<text>" answers with a JSON-RPC error whose message is <text>
+// (code -32603, or <code> with "throw:<code>:<text>").
 // Always: "sleep:<ms>" answers after <ms>; "tick:<n>:<ms>" answers after n
 // steps of <ms>, reporting progress after each step when the request carries
 // a progressToken (call timeout tests). Both echo like any other call.
@@ -172,6 +174,8 @@ server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
   if (typeof cmd === 'string' && cmd.startsWith('fail:')) {
     return { isError: true, content: [{ type: 'text', text: cmd.slice('fail:'.length) }] };
   }
+  const thrown = typeof cmd === 'string' && /^throw:(?:(-\d+):)?(.*)$/s.exec(cmd);
+  if (thrown) throw new McpError(Number(thrown[1] ?? -32603), thrown[2]);
   return echo(req);
 });
 const echo = (req) => ({

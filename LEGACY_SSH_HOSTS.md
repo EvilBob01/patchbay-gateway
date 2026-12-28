@@ -9,6 +9,11 @@ Diagnosed 2026-08-24 against two `SSH-2.0-OpenSSH_5.3` hosts on CentOS 6.8.
 (This repository is publicly readable, so the specific hosts are recorded in the
 private deployment notes rather than here.)
 
+> **Hosts on the bundled ssh-mcp need only section 1.** Add `--legacy-algorithms` to the
+> backend's `args`, or tick **Legacy SSH host** in the Add Server wizard. It allows the old,
+> weak algorithms for that host only. The patch script below is for an ssh-mcp started with
+> `npx` or installed separately.
+
 ## 1. ed25519 keys can never work
 
 OpenSSH gained ed25519 in **6.5**. On 5.3 the key is offered and rejected, so you
@@ -38,8 +43,8 @@ Then point the backend at it in `config/mcp_server.json`, with an absolute path
 ## 2. FROZEN_ALGORITHMS shares nothing with OpenSSH 5.3
 
 `ssh-mcp` pins a hardened algorithm list in `build/ssh/algorithms.js` and applies
-it to every connection. There is no CLI flag and no environment variable to
-change it. Against a 5.3 host there is no overlap at all:
+it to every connection. The published `ssh-mcp` has no CLI flag and no environment
+variable to change it; only the bundled copy has `--legacy-algorithms`. Against a 5.3 host there is no overlap at all:
 
 | | ssh-mcp requires | OpenSSH 5.3 offers |
 |---|---|---|

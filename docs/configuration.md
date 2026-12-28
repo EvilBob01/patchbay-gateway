@@ -226,6 +226,7 @@ See [Health probes and readiness](#health-probes-and-readiness).
 | `TOOLS_FOLDER` | *(none)* | Parent directory for a stdio server's install commands when the server has no `installDirectory`. Each server installs into `<TOOLS_FOLDER>/<server-key>`. |
 | `INSTALLER_BASE_DIR` | `/opt/patchbay-installer-base` | Prebuilt payload for the Windows client installer ([client-setup.md](client-setup.md#windows-installer-bundle)). |
 | `PATCHBAY_PUBLIC_URL` | *(none)* | The gateway address clients should use, e.g. `https://gateway.example.com` (a path is kept, a trailing `/` dropped). The Windows installer ZIP writes `<this>/mcp` into its `params.json`. Unset, the URL comes from the request: the `Host` header and, behind a proxy, `X-Forwarded-Proto`. Those are used only when well formed (a plain `host[:port]`; exactly `http` or `https`); otherwise the download is refused with 400 and asks for this setting. Set it when the admin UI is reached by a different name than clients use. |
+| `PATCHBAY_PLUGINS_DIR` | `/opt/patchbay-backends` | Directory scanned for backend plugin manifests, which the Add Server wizard offers as choices. See [plugins.md](plugins.md). |
 | `SSH_PUBLIC_KEY_PATH` | `~/.ssh/id_ed25519.pub` of the service user | Public key the **Deploy Key** tab appends to a host's `authorized_keys`. The matching private key (same path without `.pub`) is the default `--key` the Add Server wizard offers for SSH backends. |
 | `MAIL_ACCOUNTS_PLAINTEXT_PATH` | `/etc/imap-mcp-accounts.json` | File the **Mailboxes** tab writes for the mail connector (see [Mailboxes](#mailboxes-mail_accountsjson)). |
 | `EXTERNAL_REGISTRY_QUERY` | `mcp server` | npm search query for the browse-only part of the **Catalog**. |
@@ -355,7 +356,34 @@ answers `409` with `"code": "STALE_REVISION"` when the file has changed since; a
 successful save returns the new revision. A `POST` without the header is not
 checked.
 
+### Adding a server with the wizard
+
+The **Add Server** wizard in the admin UI writes a `mcp_server.json` entry for one of
+five built-in types, plus one more choice for each installed [backend plugin](plugins.md):
+
+| Type | Writes |
+|---|---|
+| SSH host | A stdio entry for a Linux/Unix box that runs the bundled ssh-mcp (see [ssh-mcp host groups](#ssh-mcp-host-groups) and [ssh-rules.md](ssh-rules.md)). |
+| MCP package (npm) | A stdio entry run as `npx -y <package>`. |
+| Custom command | A stdio entry that runs your own `command` with `args`, `env` and an optional `installDirectory`. |
+| SSE service | An `sse` entry with a URL and optional bearer token. |
+| HTTP service | An `http` entry (streamable HTTP) with a URL and optional bearer token. |
+| *an installed plugin* | A stdio entry built from the plugin's manifest and the fields it asks for. |
+
+Use **Custom command** for an MCP server that is installed on the gateway itself and
+started by a plain command. Enter the arguments one per line: each line is exactly one
+argument, so `--name "Example (site)"` stays a single argument (there is no shell and
+no quote processing). Environment is `KEY=value` lines, as for the npm type. Don't use
+the SSH host type for a device CLI that needs an interactive (PTY) shell: ssh-mcp runs
+one command per exec channel, and such devices return nothing on it.
+
+The review step shows environment values and bearer tokens as `********`; Finish saves
+the real values.
+
 ### Pinning backend versions
+
+The ssh-mcp bundled with the gateway needs none of this: it is part of the gateway's own
+version. What follows is for other backends, and for an ssh-mcp you install yourself.
 
 `npx -y <package>` with no version resolves the package's latest release
 whenever npx decides to look it up again. A gateway restart can therefore start a
@@ -413,8 +441,9 @@ badges, warns when the group is `prod` only because `--group` is missing, and fi
 the list by group. Each ssh-mcp server has an **ssh-mcp policy** section: the group
 dropdown and approval toggle rewrite only the `--group=` and `--disableApproval` args,
 leaving every other argument and its position alone, and **Save & Reload** reconnects
-that backend. The **Add Server** wizard asks for a group and always writes `--group=`,
-`--disableApproval` and a pinned `ssh-mcp@2.19.0`. The badge for a backend with approval
+that backend. The **Add Server** wizard asks for a group, always writes `--group=` and
+`--disableApproval`, and starts the bundled ssh-mcp (a pinned `ssh-mcp@2.19.0` when the
+bundled copy is not built). The badge for a backend with approval
 on is a warning.
 
 A backend started with `--config=<file>.toml` keeps a group per `[[profiles]]` entry.
@@ -1057,6 +1086,18 @@ detail for that action: `reason`, `recentCrashes`, `cause` (for `down`: `exit`,
 [Backend crash recovery](#backend-crash-recovery) and
 [Health probes and readiness](#health-probes-and-readiness).
 
+The [SSH rules](ssh-rules.md) add three kinds of line:
+
+- `"event":"ssh-rules"`: a change to `ssh_rules.json`. `via` (`admin`, `ai`, or `file` for a
+  hand edit), `actor` (who; `null` for `file`), `changes` (a list in words), `revision` (of the
+  new file; `none` when it is missing, `unknown` when it can't be read), and `error` when a
+  file found on disk was not taken over.
+- `"event":"ssh-rules-refused"`: an AI edit that was refused. `user`, `identityKind`, `reason`
+  (`locked`, `not-granted` or `invalid`) and `detail`, a short explanation.
+- `"event":"admin-lock"`: AI rule edits locked or unlocked. `admin` (`null` when the gateway did
+  it), `lock` (`aiRuleEdits`), `locked`, `relockAt` (a time, or `null`), and `reason` when the
+  gateway did it: `timer` or `start`.
+
 Audit writes never fail a tool call. If the disk is unwritable the gateway logs the
 error and carries on.
 
@@ -1068,6 +1109,7 @@ git.
 | File | Purpose |
 |---|---|
 | `.session_secret` | Generated admin session secret when `SESSION_SECRET` is unset. |
+| `ssh_rules.json` | The commands the bundled ssh-mcp refuses (see [ssh-rules.md](ssh-rules.md)). |
 | `ui_layout.json` | Admin UI ordering and grouping of servers and tools. It also orders `tools/list`. |
 | `catalog.json` | Curated catalog entries that override the built-in starter list. |
 | `requests.json` | Connector requests filed by end users through `catalog-server`. |

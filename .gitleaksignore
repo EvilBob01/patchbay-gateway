@@ -1,0 +1,12 @@
+# Synthetic secrets in the bundled ssh-mcp's redactor test (fake PEM key, fake JWT,
+# fake GitLab tokens, fake API keys). Entries are repo-relative "path:rule:line".
+# scripts/guard.mjs applies them only while that file still matches
+# backends/ssh-mcp/UPSTREAM-FILES.sha256; once Patchbay patches it, gitleaks
+# scans it in full.
+backends/ssh-mcp/test/unit/guard/redactor.test.ts:generic-api-key:43
+backends/ssh-mcp/test/unit/guard/redactor.test.ts:gitlab-pat:31
+backends/ssh-mcp/test/unit/guard/redactor.test.ts:gitlab-pat:33
+backends/ssh-mcp/test/unit/guard/redactor.test.ts:private-key:17
+backends/ssh-mcp/test/unit/guard/redactor.test.ts:jwt:25
+backends/ssh-mcp/test/unit/guard/redactor.test.ts:generic-api-key:215
+backends/ssh-mcp/test/unit/guard/redactor.test.ts:generic-api-key:219

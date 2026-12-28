@@ -57,6 +57,8 @@ async function waitFor(pred, what, ms = 8000) {
 const pidOf = (b) => Number(readFileSync(f(`${b}.pid`), 'utf-8'));
 /** Kill a backend's process, as the live crash scenario does. */
 function kill(b) {
+  // Down already (an earlier test failed): its PID may belong to another program by now.
+  assert.equal(state(b).state, 'up', `${b} is up before it is killed`);
   const pid = pidOf(b);
   process.kill(pid);
   return pid;

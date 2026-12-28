@@ -5,6 +5,7 @@
 //   2. MCP proxy + per-session reaper        mcpTransport.ts  initMcpSessions()
 //   3. MCP credentials, config summaries     httpAuth.ts      loadApiCredentials()
 //   4. HTTP rate-limit sweep                 httpRateLimit.ts startRateLimitSweep()
+//      ssh_rules.json hand-edit watcher      sshRules.ts      startSshRulesWatcher()
 //   5. admin UI and /admin/* (if enabled)    adminApi.ts      registerAdminRoutes()
 //   6. GET /readyz
 //   7. /sse, /mcp, /message                  mcpTransport.ts  registerMcpTransportRoutes()
@@ -16,7 +17,7 @@
 // module that owns their area.
 import express from "express";
 import { pinsConfigSummary } from './toolPins.js';
-import { auditConfigSummary, flushRateLimitAudit, auditDrained } from './audit.js';
+import { auditConfigSummary, flushRateLimitAudit, auditDrained, recordLockChange } from './audit.js';
 import { mergeTextContentConfigSummary } from './tool-result.js';
 import { collapseToolsConfigSummary } from './collapse.js';
 import { rateLimitConfigSummary } from './ratelimit.js';
@@ -30,6 +31,7 @@ import { loadApiCredentials, onAuthEnabled, isAuthEnabled, hasAllowedKeys, ident
 import { rejectIfHttpRateLimited, startRateLimitSweep } from './httpRateLimit.js';
 import { initMcpSessions, registerMcpTransportRoutes, closeMcpSessions, cleanupBackends, closeAnonymousSessions } from './mcpTransport.js';
 import { registerAdminRoutes } from './adminApi.js';
+import { startSshRulesWatcher } from './sshRules.js';
 
 const app = express();
 
@@ -40,6 +42,12 @@ app.get('/healthz', (_req, res) => {
   res.set('Cache-Control', 'no-store').json({ status: 'ok' });
 });
 const expressServer = http.createServer(app);
+// Node closes a connection 5 s after its last response, also when the next request
+// is already on its way but nothing of it has been received yet. On Windows (127.0.0.1)
+// a large upload on a reused connection was seen to stall for 5.03 s before its
+// first byte arrived, so such a save was cut off just before it would have worked.
+const KEEP_ALIVE_MS = 20_000;
+expressServer.keepAliveTimeout = KEEP_ALIVE_MS;
 
 await initMcpSessions();
 
@@ -54,6 +62,9 @@ logger.log(collapseToolsConfigSummary());
 logger.log(pinsConfigSummary());
 
 startRateLimitSweep();
+// Audits hand edits of ssh_rules.json and tells the onSshRulesChanged listeners
+// (the admin SSE feed subscribes in adminApi.ts); nothing more to do here.
+const stopSshRulesWatcher = startSshRulesWatcher(() => undefined);
 
 // Enable Admin UI if ENABLE_ADMIN_UI is 'true', '1' or 'yes' (case-insensitive)
 // AND ADMIN_PASSWORD is a real password. The MCP endpoints run either way.
@@ -70,6 +81,9 @@ const adminFeatures = readAdminFeatures();
 let terminalModule: typeof import('./terminal.js') | null = null;
 
 if (enableAdminUI) {
+    // The lock is in memory only, so this start locked it (adminLocks.ts). Said in
+    // the audit log, which would otherwise end on an unlock from before a restart.
+    recordLockChange({ admin: null, lock: 'aiRuleEdits', locked: true, relockAt: null, reason: 'start' });
     terminalModule = await registerAdminRoutes(app, adminFeatures);
 } else if (!adminUIRequested) {
      logger.log("Admin UI is DISABLED. Set ENABLE_ADMIN_UI=true to enable.");
@@ -121,6 +135,7 @@ else expressServer.listen(PORT, onListening);
 
 const shutdown = async (signal: string) => {
   logger.log(`\nReceived ${signal}. Shutting down gracefully...`);
+  stopSshRulesWatcher();
   // Coalesced rate-limit counts live in memory; write them out now rather
   // than lose the tail of a throttled burst on restart. The writes are async,
   // so wait for them -- process.exit() below would otherwise drop them.

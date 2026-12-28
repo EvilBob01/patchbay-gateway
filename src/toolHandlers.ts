@@ -17,6 +17,7 @@ import { currentLazyIndex, mayUse, currentCollapsePlan } from './toolViews.js';
 import type { InstanceContext } from './instanceContext.js';
 import { forwardToolCall, type ToolCallAuditCtx } from './toolCall.js';
 import { handleActivate, handleGatewayTool } from './lazyTools.js';
+import { handleSshRulesTool, sshRulesActionOf, visibleSshRulesTools } from './sshRulesTools.js';
 
 // Cosmetic admin-UI layout, reused here as the canonical tool ordering.
 const UI_LAYOUT_PATH = configPath('ui_layout.json');
@@ -103,7 +104,7 @@ export function registerToolHandlers(server: Server, inst: InstanceContext): voi
         const exposedDescription = overrideSettings?.exposedDescription || toolInfo.description;
         // A meta-tool name wins over a real tool of the same name (warned at
         // startup); listing both would publish one name twice.
-        if (isMetaName(lazy, exposedName)) continue;
+        if (isMetaName(lazy, exposedName) || sshRulesActionOf(exposedName)) continue;
 
         // Construct the Tool object for the response
         collected.push({
@@ -141,6 +142,9 @@ export function registerToolHandlers(server: Server, inst: InstanceContext): voi
         const notLoaded = [...lazyAllowed.values()].reduce((a, n) => a + n, 0);
         for (const tool of renderGatewayTools(currentSeparator, lazyAllowed.size, notLoaded)) collected.push({ key: tool.name, tool });
     }
+
+    // The SSH rule tools (sshRulesTools.ts), for callers the policy allows them.
+    for (const tool of visibleSshRulesTools(policy, identity)) collected.push({ key: tool.name, tool });
 
     // Deterministic ordering: admin-defined layout first, then anything else
     // alphabetically. Plain code-unit compare (not localeCompare) so the result
@@ -201,10 +205,13 @@ export function registerToolHandlers(server: Server, inst: InstanceContext): voi
       const lazy = currentLazyIndex();
       const activateBackend = lazy.activate.get(toolName);
       const gatewayAction = lazy.gateway.get(toolName);
+      const sshRulesAction = sshRulesActionOf(toolName);
       const result = activateBackend !== undefined
         ? await handleActivate(inst, activateBackend, audit, identity, sessionId, ctx)
         : gatewayAction !== undefined
           ? await handleGatewayTool(inst, gatewayAction, request, audit, identity, sessionId, ctx)
+          : sshRulesAction !== undefined
+            ? await handleSshRulesTool(sshRulesAction, request.params.arguments, identity, audit)
           : await forwardToolCall(inst, request, audit, identity, sessionId, ctx);
       // A backend can report failure in-band via isError rather than throwing.
       const inBandError = result?.isError === true;

@@ -5,10 +5,23 @@ import crypto from 'crypto'; // Import crypto for UUID generation
 // node-pty is a native addon and an optional dependency: an install without a
 // C++ toolchain (typically `npx patchbay-gateway`) skips it, and then only the
 // admin terminal is unavailable; the gateway itself runs normally.
-import type { IPty } from 'node-pty';
-let pty: typeof import('node-pty') | null = null;
+// The build must pass without it too, so its types are written here (only what
+// this file and sse.ts use) and tsc doesn't get to see the import's name.
+interface IPty {
+    readonly pid: number;
+    onData(listener: (data: string) => void): unknown;
+    onExit(listener: (e: { exitCode: number, signal?: number }) => void): unknown;
+    write(data: string): void;
+    resize(cols: number, rows: number): void;
+    kill(signal?: string): void;
+}
+interface NodePty {
+    spawn(file: string, args: string[], options: { name?: string, cols?: number, rows?: number, cwd?: string, env?: { [key: string]: string } }): IPty;
+}
+const NODE_PTY: string = 'node-pty';
+let pty: NodePty | null = null;
 try {
-    const mod: any = await import('node-pty');
+    const mod: any = await import(NODE_PTY);
     pty = mod.default ?? mod;
 } catch {
     console.warn('[Terminal] node-pty is not installed; the admin terminal is disabled.');

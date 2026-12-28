@@ -10,7 +10,8 @@
 // That file also holds hosts, users, key paths and possibly a password, so this
 // module never returns its content: it scans for the `name` and `group` keys of
 // each [[profiles]] table and nothing else, and drops any value that does not
-// look like a plain identifier. No TOML library: two keys need no parser, and a
+// look like a plain identifier. (selfHost.ts gets the `host` keys too, and shows
+// one only when it is this gateway itself.) No TOML library: two keys need no parser, and a
 // parser would hand the whole document to whoever calls it next.
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -74,10 +75,10 @@ function stringValue(line: string, key: string): string | undefined {
   return m[1] ?? m[2];
 }
 
-/** `name` and `group` of every [[profiles]] table; everything else is skipped unread. */
-export function profileGroupsFromToml(text: string): ProfileGroup[] {
-  const raw: { name?: string; group?: string }[] = [];
-  let current: { name?: string; group?: string } | null = null;
+/** The given keys of every [[profiles]] table; everything else is skipped unread. */
+function profileKeys<K extends string>(text: string, keys: readonly K[]): Partial<Record<K, string>>[] {
+  const raw: Partial<Record<K, string>>[] = [];
+  let current: Partial<Record<K, string>> | null = null;
   for (const line of text.split(/\r?\n/)) {
     if (/^\s*\[\[\s*profiles\s*\]\]\s*(#.*)?$/.test(line)) {
       current = {};
@@ -86,12 +87,22 @@ export function profileGroupsFromToml(text: string): ProfileGroup[] {
     }
     if (/^\s*\[/.test(line)) { current = null; continue; }
     if (!current) continue;
-    const name = stringValue(line, 'name');
-    if (name !== undefined) current.name = name;
-    const group = stringValue(line, 'group');
-    if (group !== undefined) current.group = group;
+    for (const key of keys) {
+      const value = stringValue(line, key);
+      if (value !== undefined) current[key] = value;
+    }
   }
-  return raw.map((p, i) => {
+  return raw;
+}
+
+/** The `host` of every [[profiles]] table. */
+export function profileHostsFromToml(text: string): string[] {
+  return profileKeys(text, ['host']).flatMap(p => (p.host === undefined ? [] : [p.host]));
+}
+
+/** `name` and `group` of every [[profiles]] table. */
+export function profileGroupsFromToml(text: string): ProfileGroup[] {
+  return profileKeys(text, ['name', 'group']).map((p, i) => {
     const name = p.name && SAFE_VALUE.test(p.name) ? p.name : `profile ${i + 1}`;
     if (p.group !== undefined) {
       return { name, group: SAFE_VALUE.test(p.group) ? p.group : '(unreadable)', source: 'explicit' as const };

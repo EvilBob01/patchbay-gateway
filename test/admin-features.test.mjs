@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -127,6 +127,10 @@ test('admin UI on, all three toggles unset: each risky route is 404, the rest wo
     assert.equal(features[k].enabled, false, k);
     assert.equal(features[k].message, `Disabled by the administrator (set ${env}=true to enable).`);
   }
+  // Not a toggle: where the bundled ssh-mcp is and whether it is built.
+  const { BUNDLED_SSH_MCP_ENTRY } = await import(pathToFileURL(path.join(BUILD, 'bundledSshMcp.js')).href);
+  const sshMcpVersion = JSON.parse(readFileSync(path.join(here, '..', 'backends', 'ssh-mcp', 'package.json'), 'utf8')).version;
+  assert.deepEqual(features.bundledSshMcp, { entry: BUNDLED_SSH_MCP_ENTRY, version: sshMcpVersion, built: existsSync(BUNDLED_SSH_MCP_ENTRY) });
   assert.equal((await gw.request('POST', '/admin/terminal/start')).status, 404);
   assert.equal((await gw.request('GET', '/admin/terminal/list')).status, 404);
   assert.equal((await gw.request('POST', '/admin/server/install/anything', {})).status, 404);
@@ -285,7 +289,7 @@ test('server config: a save from a copy older than the file is refused (409) and
   assert.match(rev1, /^[0-9a-f]{32}$/);
 
   // Someone pins a version on the gateway after the page loaded.
-  const pinned = { mcpServers: { box: { type: 'stdio', command: 'npx', args: ['ssh-mcp@2.22.1', '-y', '--'] } } };
+  const pinned = { mcpServers: { box: { type: 'stdio', command: 'npx', args: ['ssh-mcp@2.35.0', '-y', '--'] } } };
   writeFileSync(file, JSON.stringify(pinned, null, 2));
 
   // The old page saves its unpinned copy: refused, and the pin survives.
@@ -355,4 +359,20 @@ test('tool config and tool policy: stale saves are refused (409), a missing file
     assert.equal(refused.json.code, 'STALE_REVISION');
     assert.equal((await gw.request('POST', url, body, { [REV]: rev })).status, 200, `${url}: current revision`);
   }
+});
+
+test('GET /admin/plugins: admin login required; lists valid manifests from PATCHBAY_PLUGINS_DIR', async (t) => {
+  const plugins = mkdtempSync(path.join(tmpdir(), 'admin-plugins-'));
+  mkdirSync(path.join(plugins, 'demo', '1.0.0'), { recursive: true });
+  writeFileSync(path.join(plugins, 'demo', '1.0.0', 'patchbay-plugin.json'),
+    JSON.stringify({ schema: 1, id: 'demo', title: 'Demo backend', command: 'node', args: ['{pluginDir}/index.js'] }));
+  mkdirSync(path.join(plugins, 'broken'));
+  writeFileSync(path.join(plugins, 'broken', 'patchbay-plugin.json'), '{ not json');
+  const gw = await startGateway({ ENABLE_ADMIN_UI: 'true', ADMIN_PASSWORD: PASSWORD, PATCHBAY_PLUGINS_DIR: plugins });
+  t.after(gw.stop);
+  assert.equal((await gw.request('GET', '/admin/plugins')).status, 401);
+  assert.equal((await gw.login()).status, 200);
+  const r = await gw.request('GET', '/admin/plugins');
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json.plugins.map((p) => [p.id, p.version]), [['demo', '1.0.0']]);
 });

@@ -1,7 +1,8 @@
 // Admin UI and admin API: everything mounted when ENABLE_ADMIN_UI is on and
 // ADMIN_PASSWORD is real. Session cookie and login (httpAuth.ts), security
 // headers, /admin/* JSON routes (config, tools, policy, tool pins review,
-// users, mailboxes, deploy keys, import, catalog, version, info, features),
+// users, mailboxes, deploy keys, import, plugins, catalog, version, info, features,
+// SSH rules, locks),
 // the admin SSE update stream, the optional terminal and install runner,
 // and the static admin pages.
 //
@@ -11,17 +12,19 @@
 // the MCP endpoints). State owned here: the admin SSE connections map.
 import express, { type Express, type Request, type Response } from 'express';
 import { ServerResponse } from 'node:http';
-import { readFile, writeFile } from 'fs/promises';
+import { existsSync } from 'fs';
+import { chmod, readFile, realpath, stat, unlink, writeFile } from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { updateBackendConnections, getCurrentProxyState, refreshBackendConnection,
+import { reloadBackends, withReloadLock, stopBackends, getCurrentProxyState, refreshBackendConnection,
     getToolPinState, approveToolPin, rejectToolPin, approveBackendToolPins, recheckToolPins, onToolPinsChanged,
     getBackendStatus, reconnectBackendNow, onBackendStateChanged } from './mcp-proxy.js';
+import { currentActiveServersConfig } from './backends.js';
 import { PinError } from './toolPins.js';
 import { compilePolicy, readPolicyFile, writePolicyFile, currentPolicy, TOOL_POLICY_PATH } from './policy.js';
 import { listWindowedTrifecta, resetWindowedTrifecta, effectiveModernMode, MAX_MODERN_IDLE_MINUTES } from './trifecta.js';
 import { recordTrifectaReset } from './audit.js';
-import { loadConfig, loadToolConfig } from './config.js';
+import { loadConfig } from './config.js';
 import { logger } from './logger.js';
 import { callTimeoutProblems } from './callTimeout.js';
 import { VERSION } from './version.js';
@@ -30,14 +33,22 @@ import { describeAdminFeatures, disabledMessage, FEATURE_ENV, type AdminFeatures
 import { loadUsers, saveUsers, generateToken, UserRecord } from './users.js';
 import { REVISION_HEADER, revisionOf, readWithRevision, expectedRevision, assertFresh, withFileLock, StaleRevisionError } from './fileRevision.js';
 import { listMailAccountsSafe, upsertMailAccount, deleteMailAccount, testMailAccountConnection, validateAccountName } from './mailAccounts.js';
+import { listPlugins } from './plugins.js';
 import { deployKeyToHost, getGatewayPublicKey, PRIVATE_KEY_PATH } from './deployKey.js';
-import { maskConfigSecrets, mergeConfigSecrets, MaskedSecretError } from './configSecrets.js';
+import { maskConfigSecrets, mergeConfigSecrets, MaskedSecretError, ORIGINAL_KEY_FIELD } from './configSecrets.js';
 import { describeTomlPolicies } from './sshPolicy.js';
+import { BUNDLED_SSH_MCP_ENTRY, BUNDLED_SSH_MCP_VERSION, isBundledSshMcp, sshBackends } from './bundledSshMcp.js';
+import { readSshRules, readSshRulesView, hostEntry, writeSshRules, renameWithRetry, SSH_RULES_PATH, orphanHosts, onSshRulesChanged, ruleSetModule,
+    sshRulesSaveFailure, type RulesFile, type EffectiveRules } from './sshRules.js';
+import { onSshRuleBlocked } from './sshRuleBlocked.js';
+import { selfHostArg } from './selfHost.js';
+import { visibleText } from './visibleText.js';
 import { parseClientConfig, defaultImportContext, maskCandidate, storePreview, takePreview, dropPreview, applySelections } from './importConfig.js';
 import { addUserToken, revokeUserToken, mountAdminSession, isAuthenticated, registerAdminLoginRoutes } from './httpAuth.js';
 import { registerClientInstallerRoute } from './clientInstaller.js';
-import { createAdminBodyParsers } from './bodyLimits.js';
+import { createAdminBodyParsers, createSshRulesBodyParser } from './bodyLimits.js';
 import { registerInstallRunnerRoute } from './adminInstallRunner.js';
+import { readLocks, setAiRuleEdits, onLocksChanged, AdminLockValidationError } from './adminLocks.js';
 import { loadCurated, saveCurated, addToCurated, fetchExternalCatalog, getIconBuffer, loadRequests, saveRequests, clearExternalCatalogCache } from './adminCatalog.js';
 
 // Default MCP server name used in generated client configs / installers -- lets
@@ -68,6 +79,349 @@ const countAdminStreams = () => {
     for (const streams of adminSseConnections.values()) n += streams.size;
     return n;
 };
+
+const isPlainObject = (v: unknown): v is Record<string, any> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** The backend names of a gateway config. */
+const serverNames = (config: any): string[] => (isPlainObject(config?.mcpServers) ? Object.keys(config.mcpServers) : []);
+
+/**
+ * mcp_server.json for the SSH rules view. An absent file has no backends; one
+ * that cannot be read or parsed, or has no mcpServers object, gives `error`, which never quotes the file (it
+ * holds secrets, and JSON.parse's own message includes a piece of the text).
+ */
+async function readConfigForRules(): Promise<{ config: any; error?: string }> {
+    let text: string;
+    try {
+        text = await readFile(CONFIG_PATH, 'utf-8');
+    } catch (error: any) {
+        if (error?.code === 'ENOENT') return { config: {} };
+        return { config: {}, error: `mcp_server.json cannot be read (${error?.code || 'unknown error'}).` };
+    }
+    let config: any;
+    try {
+        config = JSON.parse(text);
+    } catch {
+        return { config: {}, error: 'mcp_server.json is not valid JSON.' };
+    }
+    // A missing mcpServers is an error too, as it is for loadConfig (config.ts).
+    if (!isPlainObject(config?.mcpServers)) return { config: {}, error: 'mcp_server.json has no "mcpServers" object.' };
+    return { config };
+}
+
+interface HostMove { from: string; to: string }
+/** What a config save did to the ssh_rules.json hosts entries; empty lists are left out. */
+interface SshRulesCleanup {
+    removedHosts?: string[];
+    movedHosts?: HostMove[];
+    /** Names whose entry belonged to no backend and was overwritten by that of a backend renamed to it. */
+    replacedHosts?: string[];
+    /** New names that cannot be a hosts entry: the entries of the backends renamed to them are dropped. */
+    refusedHosts?: string[];
+}
+
+/** What a config save did to the backends that were there before it. */
+interface BackendChanges {
+    /** Every backend name before the save. */
+    before: Set<string>;
+    /** Old name -> name after the save (the same one when not renamed). */
+    successor: Map<string, string>;
+    renamed: string[];
+    removed: string[];
+}
+
+/**
+ * Follow each stored backend into the saved config. `posted` is the request
+ * body: a form entry whose key changed names its old key in _originalKey (the
+ * merge strips it). That key can also be one the page generated for a new
+ * server, never stored: such an entry is a new backend, even under a name a
+ * stored one had. When two entries claim one backend (a copy), the one still
+ * under its own name is the successor, else the first.
+ */
+function backendChanges(stored: any, posted: any, merged: any): BackendChanges {
+    // Without a proper backend list nothing can be called renamed or removed.
+    const before = new Set(isPlainObject(merged?.mcpServers) ? serverNames(stored) : []);
+    const successor = new Map<string, string>();
+    if (before.size) {
+        for (const [to, entry] of Object.entries<any>(posted.mcpServers)) {
+            const hint = entry?.[ORIGINAL_KEY_FIELD];
+            const origin = typeof hint === 'string' ? hint : to;
+            if (before.has(origin) && (origin === to || !successor.has(origin))) successor.set(origin, to);
+        }
+    }
+    return {
+        before,
+        successor,
+        renamed: [...successor].filter(([from, to]) => from !== to).map(([from, to]) => `${from} -> ${to}`),
+        removed: [...before].filter(n => !successor.has(n)),
+    };
+}
+
+/**
+ * The hosts entries after `changes`, worked out from the entries as they were
+ * before all of them. A backend's entry always follows the backend. An entry
+ * that belonged to no backend stays, unless a renamed backend brings its own
+ * entry to that name. A name the rules file would refuse costs only the entry
+ * moving to it, not the whole write.
+ */
+function planHosts(hosts: RulesFile['hosts'], { before, successor }: BackendChanges): { hosts: RulesFile['hosts']; result: SshRulesCleanup } {
+    const names = Object.keys(hosts);
+    const removedHosts = names.filter(n => before.has(n) && !successor.has(n));
+    const nameOk = ruleSetModule().isValidHostName;
+    const refused = names.filter(n => successor.has(n) && !nameOk(successor.get(n)!));
+    const owned = names.filter(n => successor.has(n) && !refused.includes(n));
+    const arriving = new Set(owned.map(n => successor.get(n)!));
+    const replacedHosts = names.filter(n => !before.has(n) && arriving.has(n));
+    const movedHosts = owned.map(from => ({ from, to: successor.get(from)! })).filter(m => m.from !== m.to);
+    const gone = new Set([...removedHosts, ...replacedHosts, ...refused]);
+    return {
+        hosts: Object.fromEntries(Object.entries(hosts)
+            .filter(([n]) => !gone.has(n))
+            .map(([n, entry]) => [successor.get(n) ?? n, entry])),
+        result: {
+            ...(removedHosts.length ? { removedHosts } : {}),
+            ...(movedHosts.length ? { movedHosts } : {}),
+            ...(replacedHosts.length ? { replacedHosts } : {}),
+            ...(refused.length ? { refusedHosts: refused.map(n => successor.get(n)!) } : {}),
+        },
+    };
+}
+
+/** A config save that could not move the SSH rules of the backends it renames or removes; `message` is for the page. */
+class SshHostsMoveError extends Error {}
+
+/**
+ * What a config save must do to the ssh_rules.json hosts entries: the whole new
+ * file and the revision it is made from; `error` when the file is invalid or
+ * was deleted, so they cannot be updated; undefined when there is nothing to do. Throws when
+ * the file cannot be read: whether entries must move is not known then.
+ */
+async function planSshHosts(changes: BackendChanges): Promise<{ rules: RulesFile; revision: string; result: SshRulesCleanup } | { error: string } | undefined> {
+    if (!changes.renamed.length && !changes.removed.length) return undefined;
+    const current = await readSshRules();
+    if (current.text === null) {
+        // Deleted, maybe: not written again behind the admin's back, but the entries of the last good copy stay behind.
+        const { file, fileMissing } = await readSshRulesView();
+        if (!fileMissing || !file) return undefined;
+        const entries = Object.keys(file.hosts);
+        const renamed = entries.filter(n => (changes.successor.get(n) ?? n) !== n).map(n => `${n} -> ${changes.successor.get(n)}`);
+        const removed = entries.filter(n => changes.before.has(n) && !changes.successor.has(n));
+        const which = [renamed.length && `renamed: ${renamed.join(', ')}`, removed.length && `removed: ${removed.join(', ')}`].filter(Boolean).join('; ');
+        if (!which) return undefined;
+        return { error: visibleText(`The SSH rules of these hosts were not updated, because ssh_rules.json is missing (${which}). The configuration was saved. `
+            + 'Save the SSH rules again to restore the file, then set the rules of the renamed hosts and delete the entries of the removed ones.') };
+    }
+    if (!current.file) {
+        return { error: visibleText(`SSH rules cleanup failed: the hosts entries of renamed or removed backends (${[...changes.renamed, ...changes.removed].join(', ')}) `
+            + `were not updated in ssh_rules.json: ssh_rules.json is invalid (${current.error}). The configuration was saved.`) };
+    }
+    const { hosts, result } = planHosts(current.file.hosts, changes);
+    return Object.keys(result).length ? { rules: { ...current.file, hosts }, revision: current.revision, result } : undefined;
+}
+
+/** Replace mcp_server.json in one step, keeping its mode, and a link to it. `commit` runs once the new text is on the disk, and calls `replace`. */
+async function replaceConfigFile(text: string, commit: (replace: () => Promise<void>) => Promise<void>): Promise<void> {
+    const target = await realpath(CONFIG_PATH);
+    const tmp = `${target}.tmp-${process.pid}`;
+    try {
+        const mode = (await stat(target)).mode & 0o777;
+        await writeFile(tmp, text, { encoding: 'utf-8', mode });
+        await chmod(tmp, mode); // the umask may have taken bits away
+        await commit(() => renameWithRetry(tmp, target));
+    } finally {
+        await unlink(tmp).catch(() => undefined); // gone already when it was put in place
+    }
+}
+
+/**
+ * Save the config and move the hosts entries that go with it, all or nothing.
+ * Call inside withReloadLock and the config file's lock. Both new files are on
+ * the disk before anything changes. Then the old hosts stop (a running ssh-mcp
+ * would find neither rules nor the gateway host mark under its old name), and
+ * the two files are replaced right after each other. When that fails, the old
+ * config is put back and the old hosts start again. A hand edit made while the
+ * hosts stopped fails it too, and stays.
+ */
+async function saveMovingHosts(text: string, oldText: string, plan: { rules: RulesFile; revision: string }, changes: BackendChanges, admin: string): Promise<void> {
+    let resume: (() => void) | undefined;
+    let replaced = false;
+    const assertUnedited = async (file: string, revision: string) => {
+        // Not a StaleRevisionError: that one means nothing was touched yet.
+        if ((await readWithRevision(file)).revision !== revision) throw new Error(`${path.basename(file)} was changed on the gateway meanwhile. Reload the page, then make your change again`);
+    };
+    try {
+        await replaceConfigFile(text, async (replace) => {
+            await writeSshRules(plan.rules, plan.revision, { via: 'admin', admin }, async () => {
+                resume = await stopBackends([...changes.before].filter(n => changes.successor.get(n) !== n), isBundledSshMcp);
+                // Stopping takes seconds, and a hand edit takes no lock.
+                await assertUnedited(CONFIG_PATH, revisionOf(oldText));
+                await assertUnedited(SSH_RULES_PATH, plan.revision);
+                await replace();
+                replaced = true;
+            });
+        });
+    } catch (error: any) {
+        if (error instanceof StaleRevisionError) throw error; // refused before anything was touched
+        const why = visibleText(`the SSH rules of renamed or removed backends (${[...changes.renamed, ...changes.removed].join(', ')}) could not be moved with them: ${error?.message || error}`);
+        if (replaced) {
+            try {
+                if ((await readWithRevision(CONFIG_PATH)).revision !== revisionOf(text)) {
+                    // Edited since: that edit is not ours to undo. The old rules are still there for the old hosts.
+                    resume?.();
+                    throw new SshHostsMoveError(`The SSH rules were not saved: ${why}. mcp_server.json was changed on the gateway meanwhile and is left as it is. `
+                        + 'Check that the names in it and in ssh_rules.json match before you reload the server configuration.');
+                }
+                await replaceConfigFile(oldText, replace => replace());
+            } catch (e: any) {
+                if (e instanceof SshHostsMoveError) throw e;
+                // The old hosts stay stopped: their names are not in the config any more.
+                throw new SshHostsMoveError(`The configuration was saved, but ${why}. Putting the old configuration back failed too (${e?.message || e}). `
+                    + 'The old backends are stopped. Correct the names in ssh_rules.json before you reload the server configuration.');
+            }
+        }
+        resume?.();
+        throw new SshHostsMoveError(`Nothing was saved: ${why}`);
+    }
+}
+
+function logSshRulesCleanup(result: SshRulesCleanup): void {
+    if (result.removedHosts) logger.log(`SSH rules: dropped the hosts entries of removed backends: ${visibleText(result.removedHosts.join(', '))}.`);
+    if (result.movedHosts) logger.log(`SSH rules: moved the hosts entries of renamed backends: ${visibleText(result.movedHosts.map(m => `${m.from} -> ${m.to}`).join(', '))}.`);
+    if (result.replacedHosts) logger.warn(`SSH rules: overwrote hosts entries that belonged to no backend with those of the backends renamed to them: ${visibleText(result.replacedHosts.join(', '))}.`);
+    if (result.refusedHosts) logger.warn(`SSH rules: dropped the hosts entries of backends renamed to a name ssh_rules.json cannot hold: ${visibleText(result.refusedHosts.map(n => JSON.stringify(n)).join(', '))}.`);
+}
+
+interface SavedConfig { config: any; revision: string; sshRulesCleanup?: SshRulesCleanup | { error: string } }
+
+/**
+ * Save the config the admin page posted. Only a save that must move hosts
+ * entries waits for a running reload and keeps the next one out until it is
+ * done; `gone` tells whether the page has given up by then.
+ */
+async function saveServerConfig(posted: any, expected: string | undefined, admin: string, gone: () => boolean): Promise<SavedConfig> {
+    const attempt = (reloadLocked: boolean) => withFileLock(CONFIG_PATH, async (): Promise<SavedConfig | null> => {
+        const stored = await readWithRevision(CONFIG_PATH);
+        assertFresh(expected, stored.revision);
+        // Masked values from GET mean "keep what's stored": swap them back in.
+        const storedConfig: any = stored.text === null ? {} : JSON.parse(stored.text);
+        const config = mergeConfigSecrets(posted, storedConfig);
+        const text = JSON.stringify(config, null, 2);
+        const revision = revisionOf(text);
+        const changes = backendChanges(storedConfig, posted, config);
+        // Made again when the rules changed between the plan and the write: that save is kept, not overwritten.
+        for (let tries = 1; ; tries++) {
+            let plan: Awaited<ReturnType<typeof planSshHosts>>;
+            try {
+                plan = await planSshHosts(changes);
+            } catch (error: any) {
+                throw new SshHostsMoveError(`Nothing was saved: ssh_rules.json could not be read, and backends were renamed or removed: ${error?.message || error}`);
+            }
+            if (!plan || 'error' in plan) {
+                await writeFile(CONFIG_PATH, text, 'utf-8');
+                if (plan) logger.warn(plan.error);
+                return { config, revision, ...(plan ? { sshRulesCleanup: plan } : {}) };
+            }
+            if (!reloadLocked) return null;
+            if (gone()) throw new SshHostsMoveError('Nothing was saved: the page did not wait for the answer.');
+            try {
+                await saveMovingHosts(text, stored.text!, plan, changes, admin);
+            } catch (error) {
+                if (!(error instanceof StaleRevisionError)) throw error;
+                if (tries < 4) continue;
+                // Not passed on: the page would take it for a change of the config.
+                throw new SshHostsMoveError('Nothing was saved: ssh_rules.json kept changing meanwhile. Try again.');
+            }
+            logSshRulesCleanup(plan.result);
+            return { config, revision, sshRulesCleanup: plan.result };
+        }
+    });
+    // Outside the config file's lock, which the reload takes inside its own.
+    return await attempt(false) ?? (await withReloadLock(() => attempt(true)))!;
+}
+
+/**
+ * The ssh-mcp policy tier ("--group", prod/staging/dev) of a quick-start
+ * backend, as ssh-mcp reads it (`--name=value`, last wins; none means prod).
+ * null for --config=<file> backends (a tier per profile, see /admin/ssh-policy),
+ * backends with neither --host nor --user (ssh-mcp's own config file), and an
+ * invalid --group (ssh-mcp refuses to start).
+ */
+export function sshMcpTier(conf: any): string | null {
+    const flags: Record<string, string | null> = {};
+    for (const a of Array.isArray(conf?.args) ? conf.args : []) {
+        if (typeof a !== 'string' || !a.startsWith('--')) continue;
+        const eq = a.indexOf('=');
+        if (eq === -1) flags[a.slice(2)] = null; else flags[a.slice(2, eq)] = a.slice(eq + 1);
+    }
+    if ('config' in flags || (!('host' in flags) && !('user' in flags))) return null;
+    const g = flags.group;
+    if (g === undefined || g === null) return 'prod';
+    return ['prod', 'staging', 'dev'].includes(g) ? g : null;
+}
+
+/**
+ * ssh-mcp backends whose --host is this gateway itself (selfHost.ts): their commands run on the gateway
+ * host, where the bundled ssh-mcp protects the gateway's own files only if the
+ * hosts entry says `gatewayHost: true`. One line per backend not marked so.
+ * `neverValid`: no valid rules file has existed yet (none, or an invalid one),
+ * so every bundled host is protected for now. With `file` null (invalid) after
+ * a good copy the marks are unknown: every such backend is listed, without the
+ * advice to mark it. A backend that is
+ * not the bundled ssh-mcp has no protection to switch on, so it stays listed.
+ */
+export function selfHostWarnings(backends: Array<{ name: string; conf: any }>, file: RulesFile | null, neverValid: boolean): string[] {
+    const out: string[] = [];
+    for (const { name: rawName, conf } of backends) {
+        const name = visibleText(rawName);
+        const h = selfHostArg(conf?.args);
+        if (!h) continue;
+        const line = `${name}: ${h.from} is this gateway`;
+        if (!isBundledSshMcp(conf)) {
+            out.push(`${line}, but it does not run the bundled ssh-mcp. The protection of the gateway's files works only with the bundled ssh-mcp.`);
+        } else if (!file && !neverValid) {
+            out.push(`${name}: ${h.written} is this gateway (${h.reason})`);
+        } else if (!file || hostEntry(file, rawName)?.gatewayHost !== true) {
+            const now = neverValid ? " The gateway's files are protected now." : '';
+            const goal = neverValid ? 'to keep them protected once SSH rules are saved.' : "to protect the gateway's files.";
+            out.push(ruleSetModule().isValidHostName(rawName)
+                ? `${line}.${now} Mark it as the gateway's own machine ${goal}`
+                : `${line}.${now} Its name cannot be used in the SSH rules: rename it, then mark it as the gateway's own machine ${goal}`);
+        }
+    }
+    return out;
+}
+
+/**
+ * Whether a backend runs the bundled ssh-mcp: what runs now, which is the config of
+ * the last reload, or the saved one when it does not run. `bundledAfterReload`
+ * only when a reload changes it.
+ */
+function bundledState(name: string, conf: any): { bundled: boolean; bundledAfterReload?: boolean } {
+    const saved = isBundledSshMcp(conf);
+    const active = Object.prototype.hasOwnProperty.call(currentActiveServersConfig, name) ? currentActiveServersConfig[name] : undefined;
+    const running = active ? isBundledSshMcp(active) : saved;
+    return { bundled: running, ...(running !== saved ? { bundledAfterReload: saved } : {}) };
+}
+
+/** A backend whose --host is this gateway itself. */
+interface SelfHost {
+    name: string;
+    bundled: boolean;
+    /** Marked `gatewayHost: true`; null while the rules file is invalid (unknown). */
+    marked: boolean | null;
+    /** False when ssh_rules.json refuses the name, so it cannot be marked until it is renamed. */
+    markable: boolean;
+}
+
+/** Every ssh-mcp backend whose --host is this gateway, marked or not, whatever state the rules file is in. */
+function selfHosts(backends: Array<{ name: string; conf: any }>, file: RulesFile | null): SelfHost[] {
+    return backends.filter(({ conf }) => selfHostArg(conf?.args)).map(({ name, conf }) => ({
+        name,
+        bundled: isBundledSshMcp(conf),
+        marked: file ? hostEntry(file, name)?.gatewayHost === true : null,
+        markable: ruleSetModule().isValidHostName(name),
+    }));
+}
 
 /**
  * Mount the admin UI and every /admin/* route, in the original order.
@@ -102,10 +456,13 @@ export async function registerAdminRoutes(app: Express, adminFeatures: AdminFeat
     // session cookie is checked above without reading the body, so a stranger's
     // POST to any other admin route is refused by isAuthenticated (401) unread.
     // Login has to parse before it can authenticate; it sits behind its own
-    // per-IP throttle and the same small limit.
+    // per-IP throttle and the same small limit. Saving the SSH rules is the one
+    // route with a larger limit (a whole rules file), for a session only.
     const [adminJson, adminForm] = createAdminBodyParsers();
+    const sshRulesJson = createSshRulesBodyParser();
     app.use('/admin', (req, res, next) => {
         if (req.path !== '/login' && !req.session?.user) return next();
+        if (req.method === 'POST' && req.path === '/ssh-rules') return sshRulesJson(req, res, next);
         adminJson(req, res, (err?: any) => err ? next(err) : adminForm(req, res, next));
     });
 
@@ -126,10 +483,12 @@ export async function registerAdminRoutes(app: Express, adminFeatures: AdminFeat
     // Which opt-in admin features are on, so the UI can hide the rest. A feature
     // that is off has no routes at all; hiding its button is only cosmetic.
     app.get('/admin/features', isAuthenticated, (req, res) => {
-        const out: Record<string, { enabled: boolean; env: string; message?: string }> = {};
+        const out: Record<string, unknown> = {};
         for (const k of Object.keys(FEATURE_ENV) as (keyof typeof FEATURE_ENV)[]) {
             out[k] = { enabled: adminFeatures[k], env: FEATURE_ENV[k], ...(adminFeatures[k] ? {} : { message: disabledMessage(k) }) };
         }
+        // Not a toggle: where the bundled ssh-mcp is and whether it is built.
+        out.bundledSshMcp = { entry: BUNDLED_SSH_MCP_ENTRY, version: BUNDLED_SSH_MCP_VERSION, built: existsSync(BUNDLED_SSH_MCP_ENTRY) };
         res.json(out);
     });
 
@@ -147,6 +506,17 @@ export async function registerAdminRoutes(app: Express, adminFeatures: AdminFeat
         res.setHeader('Content-Type', 'image/svg+xml');
         res.setHeader('Cache-Control', 'no-cache');
         res.send(svg);
+    });
+
+    // Backend plugins installed on this host (each ships a manifest); the Add
+    // Server wizard offers each one as a choice. See src/plugins.ts.
+    app.get('/admin/plugins', isAuthenticated, async (req, res) => {
+        try {
+            res.json({ plugins: await listPlugins() });
+        } catch (error: any) {
+            logger.error('Error listing plugins:', error);
+            res.status(500).json({ error: 'Failed to list plugins.' });
+        }
     });
 
     // Browsable catalog of known MCP servers (from config/catalog.json if present,
@@ -281,30 +651,101 @@ export async function registerAdminRoutes(app: Express, adminFeatures: AdminFeat
                 return res.status(400).json({ error: `Invalid call timeout: ${timeoutProblems.join('; ')}.` });
             }
 
-            const saved = await withFileLock(CONFIG_PATH, async () => {
-                const stored = await readWithRevision(CONFIG_PATH);
-                assertFresh(expectedRevision(req), stored.revision);
-                // Masked values from GET mean "keep what's stored": swap them back in.
-                const storedConfig: any = stored.text === null ? {} : JSON.parse(stored.text);
-                const mergedConfig = mergeConfigSecrets(newConfigData, storedConfig);
-                const configString = JSON.stringify(mergedConfig, null, 2);
-                await writeFile(CONFIG_PATH, configString, 'utf-8');
-                return { mergedConfig, revision: revisionOf(configString) };
-            });
-            logger.log(`Configuration file updated successfully by admin '${req.session.user?.username}'.`);
+            const admin = req.session.user?.username || 'unknown';
+            const saved = await saveServerConfig(newConfigData, expectedRevision(req), admin, () => req.socket.destroyed);
+            logger.log(`Configuration file updated successfully by admin '${admin}'.`);
             res.setHeader(REVISION_HEADER, saved.revision);
-            res.json({ success: true, config: maskConfigSecrets(saved.mergedConfig) });
+            res.json({ success: true, config: maskConfigSecrets(saved.config), ...(saved.sshRulesCleanup ? { sshRulesCleanup: saved.sshRulesCleanup } : {}) });
         } catch (error) {
             if (error instanceof MaskedSecretError) return res.status(400).json({ error: error.message });
             if (error instanceof StaleRevisionError) {
                 logger.warn(`Refused a stale save of ${CONFIG_PATH} by admin '${req.session.user?.username}' (the page's copy is older than the file).`);
                 return res.status(409).json({ error: error.message, code: 'STALE_REVISION' });
             }
+            if (error instanceof SshHostsMoveError) {
+                logger.error(`Config save by admin '${req.session.user?.username}' failed. ${error.message}`);
+                return res.status(500).json({ error: error.message });
+            }
             logger.error(`Error writing config file at ${CONFIG_PATH}:`, error);
             res.status(500).json({ error: 'Failed to write configuration file.' });
         }
     });
 
+
+    // --- SSH rules (sshRules.ts, config/ssh_rules.json) ---
+    // The whole file plus what the rules tab shows with it: the built-in rules,
+    // each group's and each ssh-mcp backend's rules in force, hosts entries with
+    // no backend, backends pointed at this gateway itself, and the locks. Saves
+    // take the whole file with X-Config-Revision (409 when stale), like the
+    // other whole-file admin saves. Logged-in admin session only (isAuthenticated):
+    // a user token never reaches these routes.
+    app.get('/admin/ssh-rules', isAuthenticated, async (req, res) => {
+        let rs;
+        try {
+            rs = ruleSetModule();
+        } catch (error: any) {
+            const f = sshRulesSaveFailure(error);
+            return res.status(f.status).json(f.body);
+        }
+        try {
+            const current = await readSshRulesView();
+            const file: RulesFile | null = current.file;
+            const { config, error: configError } = await readConfigForRules();
+            if (configError) logger.error(`SSH rules: ${configError}`);
+            const backends = sshBackends(config);
+            const empty: RulesFile = { version: 1, defaults: {}, groups: {}, hosts: {} };
+            const builtins = rs.groupEffectiveRules(empty, null).rules
+                .filter(r => r.kind === 'builtin').map(r => ({ id: r.id, label: r.label }));
+            const groups: Record<string, EffectiveRules> = {};
+            if (file) for (const name of Object.keys(file.groups)) groups[name] = rs.groupEffectiveRules(file, name);
+            const hosts = backends.map(({ name, conf }) => ({
+                name,
+                ...bundledState(name, conf),
+                tier: sshMcpTier(conf),
+                group: (file && hostEntry(file, name)?.group) ?? null,
+                gatewayHost: file ? hostEntry(file, name)?.gatewayHost === true : null,
+                effective: file ? rs.effectiveRules(file, name) : null,
+            }));
+            res.setHeader('Cache-Control', 'no-store');
+            res.setHeader(REVISION_HEADER, current.revision);
+            res.json({
+                exists: current.text !== null,
+                fileMissing: current.fileMissing,
+                // No valid file and no earlier valid copy: `rules` is empty, not a last good copy.
+                neverValid: current.neverValid,
+                rules: file,
+                ...(current.error !== undefined ? { fileError: current.error, text: current.text } : {}),
+                builtins,
+                defaults: file ? rs.groupEffectiveRules(file, null) : null,
+                groups,
+                hosts,
+                // Without the config no entry can be called an orphan.
+                ...(configError ? { configError } : {}),
+                orphans: file && !configError ? orphanHosts(file, backends.map(b => b.name)) : [],
+                // For display; `selfHosts` has the same hosts as data.
+                selfHostWarnings: selfHostWarnings(backends, file, current.neverValid),
+                selfHosts: selfHosts(backends, file),
+                locks: readLocks(),
+            });
+        } catch (error: any) {
+            logger.error('SSH rules: GET failed:', error?.message || error);
+            res.status(500).json({ error: `Failed to read SSH rules: ${error?.message || error}` });
+        }
+    });
+
+    app.post('/admin/ssh-rules', isAuthenticated, async (req, res) => {
+        const admin = req.session.user?.username || 'unknown';
+        try {
+            const revision = await writeSshRules(req.body, expectedRevision(req), { via: 'admin', admin });
+            res.setHeader(REVISION_HEADER, revision);
+            res.json({ success: true, revision });
+        } catch (error: any) {
+            const f = sshRulesSaveFailure(error);
+            if (f.status === 409) logger.warn(`Refused a stale save of ssh_rules.json by admin '${admin}' (the page's copy is older than the file).`);
+            else if (f.status >= 500) logger.error('SSH rules: save failed:', error?.message || error);
+            res.status(f.status).json(f.body);
+        }
+    });
 
     // ssh-mcp host groups of TOML-configured backends (read-only). Returns only
     // each profile's name and group, never other file content; see sshPolicy.ts.
@@ -414,13 +855,7 @@ export async function registerAdminRoutes(app: Express, adminFeatures: AdminFeat
     app.post('/admin/server/reload', isAuthenticated, async (req, res) => {
         logger.log(`Admin request: POST /admin/server/reload by user '${req.session.user?.username}'`);
         try {
-            // Load the latest configurations
-            const latestServerConfig = await loadConfig();
-            const latestToolConfig = await loadToolConfig();
-
-            // Trigger the update process in mcp-proxy
-            await updateBackendConnections(latestServerConfig, latestToolConfig);
-
+            await reloadBackends();
             logger.log("Configuration reload completed successfully.");
             res.json({ success: true, message: 'Server configuration reloaded successfully.' });
 
@@ -501,7 +936,7 @@ export async function registerAdminRoutes(app: Express, adminFeatures: AdminFeat
             return res.status(400).json({ error: error.message || 'Import failed.' });
         }
         try {
-            await updateBackendConnections(await loadConfig(), await loadToolConfig());
+            await reloadBackends();
             res.json({ success: true, imported, reloaded: true });
         } catch (error: any) {
             logger.error('Reload after import failed:', error);
@@ -677,6 +1112,33 @@ export async function registerAdminRoutes(app: Express, adminFeatures: AdminFeat
         logger.log(`Admin '${req.session.user?.username}' set the 2026-07-28 trifecta idle window to ${idleMinutes} minute(s).`);
         res.setHeader(REVISION_HEADER, revision);
         res.json({ success: true, idleMinutes });
+    });
+
+    // --- Admin locks (adminLocks.ts, in memory only) ---
+    // "Allow AI rule edits": while locked, AI callers cannot change the SSH
+    // rules. Both routes are isAuthenticated, which accepts only a logged-in
+    // admin session (req.session.user, set by POST /admin/login alone): a user
+    // token, as Bearer, X-Api-Key or ?key=, never reaches them.
+    app.get('/admin/locks', isAuthenticated, (req, res) => {
+        res.setHeader('Cache-Control', 'no-store');
+        res.json(readLocks());
+    });
+
+    app.post('/admin/locks', isAuthenticated, (req, res) => {
+        const a = req.body?.aiRuleEdits;
+        const minutes = a?.relockAfterMinutes === undefined ? null : a.relockAfterMinutes;
+        if (!a || typeof a !== 'object' || Array.isArray(a) || typeof a.locked !== 'boolean'
+            || (minutes !== null && typeof minutes !== 'number')) {
+            return res.status(400).json({ error: 'Give {"aiRuleEdits":{"locked":true|false,"relockAfterMinutes":1-1440|null}}.' });
+        }
+        const admin = req.session.user?.username || 'unknown';
+        try {
+            res.json(setAiRuleEdits(a.locked, minutes, admin));
+        } catch (error: any) {
+            if (error instanceof AdminLockValidationError) return res.status(400).json({ error: error.message });
+            logger.error('Admin locks: change failed:', error?.message || error);
+            res.status(500).json({ error: `Not changed: ${error?.message || error}` });
+        }
     });
 
     // --- Rug-pull protection: tool pins review (toolPins.ts) ---
@@ -871,6 +1333,14 @@ export async function registerAdminRoutes(app: Express, adminFeatures: AdminFeat
         });
     });
 
+    // A proxy in front may cut a stream that stays silent. A named event, not an SSE comment:
+    // the page sees it, and takes a longer silence for a dead connection (script.js).
+    setInterval(() => {
+        for (const streams of adminSseConnections.values()) {
+            for (const res of streams) { try { res.write('event: keep_alive\ndata: {}\n\n'); } catch { /* closed */ } }
+        }
+    }, 25_000).unref();
+
     const broadcastAdminSse = (event: string, data: unknown) => {
         const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
         for (const streams of adminSseConnections.values()) {
@@ -878,6 +1348,12 @@ export async function registerAdminRoutes(app: Express, adminFeatures: AdminFeat
         }
     };
     onBackendStateChanged((status) => broadcastAdminSse('backend_state', status));
+    onLocksChanged((locks) => broadcastAdminSse('locks_changed', locks));
+    // Every rules change, once: an admin or AI save (writeSshRules) or a hand
+    // edit found by the watcher started in sse.ts.
+    onSshRulesChanged((revision) => broadcastAdminSse('ssh_rules_changed', { revision }));
+    // A command the bundled ssh-mcp refused because of a rule (rate-limited there).
+    onSshRuleBlocked((blocked) => broadcastAdminSse('ssh_rule_blocked', blocked));
     onToolPinsChanged(() => {
         const s = getToolPinState();
         broadcastAdminSse('tool_pins_changed', { pending: 'pending' in s ? s.pending.length : 0 });

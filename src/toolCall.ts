@@ -18,6 +18,7 @@ import { mayUse, currentCollapsePlan } from './toolViews.js';
 import { asGatewayResult, type InstanceContext } from './instanceContext.js';
 import { notFound, pendingReviewError, pendingReviewErrorFor, heldByKey, downBackendKey } from './toolLookup.js';
 import { resolveCallTimeout, formatDuration, type CallTimeout } from './callTimeout.js';
+import { reportIfRuleRefusal } from './sshRuleBlocked.js';
 
 // --- Progress relay ---------------------------------------------------------
 //
@@ -259,6 +260,7 @@ export const forwardToolCall = async (inst: InstanceContext, request: any, audit
 
   let lastError: any = null;
   let attempts = 0;
+  let refusalReported = false; // one report per call, whatever is retried
 
   // Loop includes the initial attempt (attempt 0) plus maxRetries. Only a
   // tool classed read is retried (see the catch below): a timeout or a lost
@@ -350,12 +352,16 @@ export const forwardToolCall = async (inst: InstanceContext, request: any, audit
                   logger.warn(`tools/call '${requestedExposedName}' on '${clientForTool.name}': gateway timed out after ${clock.expired.afterMs} ms (${clock.expired.limit}; timeout ${limits.timeoutMs} ms from ${limits.source}, max ${limits.maxTotalMs} ms).`);
                   throw new GatewayCallTimeout(callTimeoutError(requestedExposedName, clientForTool.name, clock.expired));
               }
+              if (!refusalReported && typeof error?.message === 'string') {
+                  refusalReported = reportIfRuleRefusal(clientForTool.name, clientForTool.config, stripMcpPrefix(error.message));
+              }
               throw error;
           } finally {
               clock.stop();
               if (gatewayToken) setImmediate(() => progressRoutes.delete(gatewayToken));
           }
           logger.log(`[Tool Call] Backend response received for '${requestedExposedName}'. Passing to SDK Server.`);
+          if (!refusalReported) reportIfRuleRefusal(clientForTool.name, clientForTool.config, backendResponse);
           return asGatewayResult(backendResponse); // Success! Return the response.
       } catch (error: any) {
           // The gateway's own timeout is final: the call ran its full time and

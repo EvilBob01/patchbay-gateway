@@ -18,6 +18,19 @@ const BUILD = path.join(here, '..', '..', 'build');
 export const fakeBackend = (name, ...flags) =>
   ({ type: 'stdio', command: process.execPath, args: [FIXTURE, ...flags, `--name=${name}`] });
 
+/** The bundled ssh-mcp's entry point, as isBundledSshMcp expects it. */
+const BUNDLED_ENTRY = path.join(BUILD, '..', 'backends', 'ssh-mcp', 'build', 'index.js');
+const BUNDLED_PRELOAD = pathToFileURL(path.join(here, 'fake-bundled-preload.mjs')).href;
+
+/**
+ * A stdio backend entry the gateway takes for the bundled ssh-mcp (its script is
+ * the bundled entry), while the fake backend runs instead of the real one. A
+ * gateway connects to every backend at startup, `lazy` ones included, one after
+ * another, and the real ssh-mcp takes seconds to start.
+ */
+export const fakeBundled = (args, extra = {}) =>
+  ({ type: 'stdio', command: process.execPath, args: ['--import', BUNDLED_PRELOAD, BUNDLED_ENTRY, ...args], ...extra });
+
 export const who = (username, extra = {}) => ({ kind: 'user', username, source: 'users.json', ...extra });
 
 /**
@@ -47,6 +60,7 @@ export async function startGateway({ servers, policy, prefix = 'gw-', env = {}, 
   const cwd = process.cwd();
   process.chdir(dir);
   const P = await import(pathToFileURL(path.join(BUILD, 'mcp-proxy.js')).href);
+  const { auditDrained } = await import(pathToFileURL(path.join(BUILD, 'audit.js')).href);
   const { cleanup, createServerInstance } = await P.createServer();
 
   class MockTransport {
@@ -80,7 +94,8 @@ export async function startGateway({ servers, policy, prefix = 'gw-', env = {}, 
   }
 
   async function auditLines() {
-    await new Promise(r => setTimeout(r, 150)); // writes are fire-and-forget
+    await new Promise(r => setTimeout(r, 150)); // lines are queued around the answer
+    await auditDrained();
     const file = path.join(auditDir, `tools-call-${new Date().toISOString().slice(0, 10)}.jsonl`);
     return existsSync(file) ? readFileSync(file, 'utf-8').trim().split('\n').map(l => JSON.parse(l)) : [];
   }

@@ -29,10 +29,11 @@
     }
 
     function open() {
-        if (window.isServerConfigDirty &&
-            !confirm('You have unsaved changes on the Servers tab. Importing reloads the list from the saved config and discards them. Continue?')) {
-            return;
-        }
+        const question = window.isServerSaveRunning?.()
+            ? 'The Servers tab is being saved. Importing reloads the list from the saved config, which discards what is not saved by then. Continue?'
+            : window.isServerConfigDirty
+                ? 'You have unsaved changes on the Servers tab. Importing reloads the list from the saved config and discards them. Continue?' : '';
+        if (question && !confirm(question)) return;
         previewId = null;
         entries = [];
         $('import-text').value = '';

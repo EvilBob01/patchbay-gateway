@@ -156,7 +156,7 @@ restarting the gateway.
 Each server opens in an editor with fields for its transport: command, arguments (one
 per line, or a JSON array when an argument is empty, padded with spaces or spans lines)
 and environment for stdio; URL and API key or bearer token for SSE and HTTP. A
-guided **Add Server** wizard and a **Catalog** of well-known MCP servers make adding one
+guided **Add Server** wizard (SSH host, npm package, custom command, SSE or HTTP, and one choice for each installed [backend plugin](docs/plugins.md)) and a **Catalog** of well-known MCP servers make adding one
 a few clicks. **Import from client config** takes the `mcpServers` block you already
 have (Claude Desktop, Claude Code, Cursor, Windsurf, VS Code), shows what the gateway
 can and can't run with recognised credential fields masked (see
@@ -269,7 +269,7 @@ curl -fsSL https://raw.githubusercontent.com/EvilBob01/patchbay-gateway/main/scr
 It ends by printing the admin URL and the generated admin password and client token,
 once. Re-run it to upgrade; `--uninstall` removes it.
 
-**To try it on your own machine** (Git and Node.js 20+, Linux, macOS or Windows):
+**To try it on your own machine** (Git and Node.js 20.6+, Linux, macOS or Windows):
 
 ```bash
 git clone --branch v1.2.0 --single-branch https://github.com/EvilBob01/patchbay-gateway.git
@@ -309,6 +309,7 @@ For a manual deployment (unit file, env file, firewall, upgrades) follow
 | [docs/demo.md](docs/demo.md) | Three simulated backends, a smoke check and a short demo recording script |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Report a problem, suggest a feature, or make a small code change |
 | [docs/configuration.md](docs/configuration.md) | Every environment variable, `mcp_server.json`, `users.json`, `tool_policy.json`, rate limits, audit log |
+| [docs/ssh-rules.md](docs/ssh-rules.md) | Which commands the bundled ssh-mcp refuses, per host, group or everywhere; your own rules; AI edits |
 | [docs/client-setup.md](docs/client-setup.md) | Claude Desktop, Claude Code and other clients via `mcp-remote`; the Windows installer bundle |
 | [TRIFECTA.md](TRIFECTA.md) | The lethal-trifecta model, default classification and the `trifecta` policy section in depth |
 | [CHANGELOG.md](CHANGELOG.md) | What this fork adds over upstream |

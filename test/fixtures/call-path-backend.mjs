@@ -3,11 +3,12 @@
 // tools that fail in the ways a retry decision depends on, and a log of every
 // tools/call it actually executed, so a test can tell whether a retry reached it.
 //
-//   node call-path-backend.mjs --name=<backend> --calls=<file> [--pidlog=<file>] [--tag=<x>]
+//   node call-path-backend.mjs --name=<backend> --calls=<file> [--live=<port>] [--tag=<x>]
 //
 //   --calls=<file>   append one line per tools/call received: the tool name
-//   --pidlog=<file>  append this process's pid on start (several processes may
-//                    share one file, so a test can count leaked ones)
+//   --live=<port>    hold a connection to 127.0.0.1:<port> for as long as this
+//                    process lives, so a test can count its processes; anything
+//                    received on it ends the process
 //   --tag=<x>        ignored; changes the command line, so a reload sees a
 //                    config change
 //
@@ -18,6 +19,7 @@
 //   flaky-read read-only. First call times out, later calls succeed.
 //   writer     not read-only. Every call times out.
 //   echo       not read-only. Succeeds.
+import { connect } from 'node:net';
 import { appendFileSync } from 'node:fs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -27,8 +29,16 @@ const argv = process.argv.slice(2);
 const argValue = (flag) => { const a = argv.find(x => x.startsWith(`${flag}=`)); return a ? a.slice(flag.length + 1) : undefined; };
 const name = argValue('--name') ?? '?';
 const callsFile = argValue('--calls');
-const pidlog = argValue('--pidlog');
-if (pidlog) appendFileSync(pidlog, `${process.pid}\n`);
+const livePort = argValue('--live');
+if (livePort) {
+  // Before MCP starts, so a backend that is up is always counted.
+  const live = connect(Number(livePort), '127.0.0.1');
+  await new Promise((resolve, reject) => { live.once('connect', resolve); live.once('error', reject); });
+  live.on('error', () => {});
+  live.on('data', () => process.exit(0));
+  live.write(`${process.pid}\n`); // for messages only
+  live.unref(); // never what keeps this process alive
+}
 
 const empty = { type: 'object', properties: {} };
 const RO = { readOnlyHint: true };

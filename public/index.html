@@ -12,6 +12,7 @@
     <header id="app-header">
         <div class="header-top-row">
             <h1 id="app-title">Patchbay Gateway</h1>
+            <a id="ai-lock-badge" href="#ssh-rules" style="display: none;" title="Whether AI callers may change the SSH command rules. Change it on the SSH rules tab.">AI rule edits: Unknown</a>
             <button id="logout-button" style="display: none;">Logout</button> 
         </div>
         <nav id="main-nav" style="display: none;">
@@ -19,6 +20,7 @@
              <button id="nav-catalog" class="nav-button">Catalog</button>
              <button id="nav-tools" class="nav-button">Tools</button>
              <button id="nav-review" class="nav-button">Review</button>
+             <button id="nav-sshrules" class="nav-button">SSH rules</button>
              <button id="nav-users" class="nav-button">Users</button>
              <button id="nav-mailboxes" class="nav-button">Mailboxes</button>
              <button id="nav-deploykey" class="nav-button">Deploy Key</button>
@@ -74,6 +76,8 @@
             <hr>
             <button id="save-config-button">Save &amp; Reload Server Configuration</button>
             <p id="save-status" class="status-message"></p>
+            <p id="ssh-rules-cleanup" class="ssh-policy-note" role="status"></p>
+            <p id="server-save-note" class="ssh-policy-note" role="status"></p>
         </div>
 
         <!-- Tool Configuration Section -->
@@ -101,6 +105,55 @@
                 <button id="reset-all-tool-overrides-button" class="cleanup-button" title="Clear all tool-specific configurations (overrides and enabled/disabled states)">Reset All Tool Overrides</button>
              </div>
              <p id="save-tool-status" class="status-message"></p>
+        </div>
+
+        <!-- SSH rules (ssh-rules.js fills everything below the lock) -->
+        <div id="sshrules-section" class="admin-section" style="display: none;">
+            <h2>SSH rules</h2>
+            <p>Commands the bundled ssh-mcp refuses on your SSH hosts. A rule that is <strong>on</strong>
+               refuses what it matches. A group can change the default list, and a host can change its
+               group: the most specific setting wins.</p>
+            <div class="ssh-rules-panel">
+                <div class="ssh-rules-lock">
+                    <label class="ssh-rules-check" for="ssh-rules-lock-toggle">
+                        <input type="checkbox" role="switch" id="ssh-rules-lock-toggle" data-fkey="lock" aria-describedby="ssh-rules-lock-note" disabled>
+                        Allow AI rule edits</label>
+                    <label class="ssh-rules-check" for="ssh-rules-relock">relock after
+                        <input type="number" id="ssh-rules-relock" min="1" max="1440" step="1" value="60" disabled>
+                        minutes (empty: stays unlocked)</label>
+                    <span id="ssh-rules-lock-state" class="ssh-policy-note" role="status"></span>
+                </div>
+                <p id="ssh-rules-lock-note" class="ssh-policy-note">While unlocked, any AI client with the ssh_rules_set permission can change the default list and groups. Restarting the gateway locks it again.
+                    <strong id="ssh-rules-lock-unsure"></strong></p>
+                <p id="ssh-rules-lock-error" class="error-message" role="alert"></p>
+            </div>
+            <div id="ssh-rules-banners"></div>
+            <div id="ssh-rules-layers"></div>
+            <div id="ssh-rules-form"></div>
+            <div id="ssh-rules-table"></div>
+            <hr>
+            <div id="ssh-rules-hosts"></div>
+            <hr>
+            <div class="ssh-rules-panel">
+                <label class="ssh-rules-check" for="ssh-rules-3d-toggle">
+                    <input type="checkbox" role="switch" id="ssh-rules-3d-toggle" aria-describedby="ssh-rules-3d-hint">
+                    Show a 3D map</label>
+                <p id="ssh-rules-3d-hint" class="ssh-policy-note">The default list, groups and hosts as a picture. Click one to open it in the editor above. A host lights up when one of its commands is refused.</p>
+                <p id="ssh-rules-3d-note" class="ssh-policy-note" role="status"></p>
+                <div id="ssh-rules-3d-view" class="ssh-rules-3d-view" hidden></div>
+            </div>
+            <details id="ssh-rules-json" class="advanced-add" style="display: none;">
+                <summary>Edit as JSON</summary>
+                <label for="ssh-rules-json-text">The whole rules file (ssh_rules.json):</label>
+                <textarea id="ssh-rules-json-text" data-fkey="json-text" rows="16" spellcheck="false"></textarea>
+                <p id="ssh-rules-json-note" class="error-message" role="alert"></p>
+                <button id="ssh-rules-json-save" data-fkey="json-save" type="button">Save JSON</button>
+                <button id="ssh-rules-json-revert" type="button" class="config-button">Undo my edits</button>
+            </details>
+            <div class="ssh-rules-bar">
+                <div id="ssh-rules-dock" role="alert"></div>
+                <p id="ssh-rules-status" class="ssh-rules-status" role="status"></p>
+            </div>
         </div>
 
         <!-- Users / Token Management Section -->
@@ -418,6 +471,7 @@
                     <div class="wizard-choices">
                         <label class="choice"><input type="radio" name="wz-type" value="ssh" checked> <span><strong>SSH host</strong><br><small>Run commands on a Linux/Unix box (ssh-mcp)</small></span></label>
                         <label class="choice"><input type="radio" name="wz-type" value="npm"> <span><strong>MCP package (npm)</strong><br><small>Run a published MCP server via npx — or use Browse Catalog</small></span></label>
+                        <label class="choice"><input type="radio" name="wz-type" value="custom"> <span><strong>Custom command</strong><br><small>A program installed on the gateway, run by a plain command</small></span></label>
                         <label class="choice"><input type="radio" name="wz-type" value="sse"> <span><strong>SSE service</strong><br><small>An MCP server already running at a URL (SSE)</small></span></label>
                         <label class="choice"><input type="radio" name="wz-type" value="http"> <span><strong>HTTP service</strong><br><small>An MCP server at a streamable-HTTP URL</small></span></label>
                     </div>
@@ -446,9 +500,21 @@
                         </select>
                         <p class="wizard-hint">ssh-mcp checks every command against this tier. Without one it
                            assumes <strong>prod</strong>, the strictest. You can change it later in the server's
-                           ssh-mcp policy section. The host runs ssh-mcp 2.19.0 with approval prompts off
+                           ssh-mcp policy section. The host runs <span id="wz-ssh-copy">ssh-mcp 2.19.0</span> with approval prompts off
                            (<code>--disableApproval</code>): this gateway can't pass a prompt on to its callers,
                            so a prompt would refuse the command. The gateway's own policy still applies.</p>
+                        <div class="wz-bundled-fields" style="display:none;">
+                            <label for="wz-rule-group">Rule group (SSH rules)</label>
+                            <select id="wz-rule-group" aria-describedby="wz-rule-group-hint"></select>
+                            <div id="wz-rule-group-new-field" style="display:none;">
+                                <label for="wz-rule-group-new">Name of the new rule group</label>
+                                <input type="text" id="wz-rule-group-new" placeholder="e.g. cluster">
+                            </div>
+                            <p id="wz-rule-group-hint" class="wizard-hint"></p>
+                            <label class="inline-label"><input type="checkbox" id="wz-legacy" aria-describedby="wz-legacy-hint"> Legacy SSH host (OpenSSH 5.x era)</label>
+                            <p id="wz-legacy-hint" class="wizard-hint">Adds <code>--legacy-algorithms</code>: allows old, weak
+                               algorithms for this host only. Leave it off unless the host can't connect without it.</p>
+                        </div>
                     </div>
                     <div class="wz-npm-fields" style="display:none;">
                         <label for="wz-npm-package">npm package</label>
@@ -458,6 +524,25 @@
                         <input type="text" id="wz-npm-args" placeholder="e.g. /data/allowed-path">
                         <label for="wz-npm-env">Environment variables (optional — one KEY=value per line)</label>
                         <textarea id="wz-npm-env" rows="3" placeholder="API_TOKEN=xxxxx"></textarea>
+                    </div>
+                    <div class="wz-plugin-fields" style="display:none;">
+                        <p class="wizard-hint" id="wz-plugin-desc"></p>
+                        <div id="wz-plugin-form"></div>
+                    </div>
+                    <div class="wz-custom-fields" style="display:none;">
+                        <label for="wz-custom-command">Command</label>
+                        <input type="text" id="wz-custom-command" placeholder="e.g. node">
+                        <p class="wizard-hint">Use this for an MCP server installed on the gateway itself and started by a
+                           plain command (a script, a binary, a locally installed package). Don't use the SSH host type
+                           for a device CLI that needs an interactive (PTY) shell: ssh-mcp runs one command per exec
+                           channel, which such devices don't answer.</p>
+                        <label for="wz-custom-args">Arguments (optional — one per line)</label>
+                        <textarea id="wz-custom-args" rows="4" placeholder="/opt/example/index.js&#10;--name &quot;Example (site)&quot;"></textarea>
+                        <p class="wizard-hint">Each line is exactly one argument, so spaces inside a line are kept (no shell, no quoting).</p>
+                        <label for="wz-custom-env">Environment variables (optional — one KEY=value per line)</label>
+                        <textarea id="wz-custom-env" rows="3" placeholder="API_TOKEN=xxxxx"></textarea>
+                        <label for="wz-custom-dir">Install directory (optional)</label>
+                        <input type="text" id="wz-custom-dir" placeholder="working directory for the command">
                     </div>
                     <div class="wz-url-fields" style="display:none;">
                         <label for="wz-url">Server URL</label>
@@ -493,6 +578,7 @@
                 <div class="wizard-pane" data-pane="4" style="display:none;">
                     <label>Review — this entry will be added and saved:</label>
                     <textarea id="wz-review" rows="10" readonly></textarea>
+                    <p id="wz-review-group" class="help-body"></p>
                     <p class="wizard-hint">Clicking Finish saves the configuration and reloads the gateway.</p>
                 </div>
 
@@ -596,6 +682,9 @@ OR
     <script src="import.js"></script>
     <script src="tool-pins.js"></script>
     <script src="trifecta.js"></script>
+    <script src="locks.js"></script>
+    <script src="ssh-rules.js"></script>
+    <script src="ssh-rules-map.js"></script>
     <!-- Load main script last -->
     <script src="script.js"></script>
 </body>

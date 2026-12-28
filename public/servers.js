@@ -204,6 +204,7 @@ function renderServerEntry(key, serverConf, startExpanded = false) {
         <button class="delete-button">Delete</button>
     `;
     headerDiv.querySelector('.server-active-input').checked = serverConf.active !== false;
+    headerDiv.querySelector('.server-active-input').addEventListener('change', () => { window.isServerConfigDirty = true; });
     headerDiv.querySelector('.server-display-name').textContent = serverConf.name || key;
     headerDiv.querySelector('.server-type').textContent = displayType;
     entryDiv.appendChild(headerDiv);
@@ -311,7 +312,7 @@ function renderServerEntry(key, serverConf, startExpanded = false) {
 
     headerDiv.querySelector('.reconnect-button').addEventListener('click', (e) => {
         e.stopPropagation();
-        reconnectBackend(key, e.currentTarget);
+        reconnectBackend(entryDiv.dataset.serverKey, e.currentTarget); // a rename saved meanwhile changes it
     });
 
     headerDiv.querySelector('.delete-button').addEventListener('click', (e) => {
@@ -339,9 +340,9 @@ function renderServerEntry(key, serverConf, startExpanded = false) {
     }
     
     const keyInput = detailsDiv.querySelector('.server-key-input');
+    keyInput.addEventListener('input', () => { window.isServerConfigDirty = true; });
     if (serverTypeFromDataset === 'stdio' && keyInput && installDirInput) {
         keyInput.addEventListener('input', () => {
-            window.isServerConfigDirty = true;
             const currentKey = keyInput.value.trim();
             
             if (entryDiv.dataset.installDirManuallyEdited !== 'true') {
@@ -374,9 +375,344 @@ function renderServerEntry(key, serverConf, startExpanded = false) {
 
     // ssh-mcp backends: host-group badges and policy section (public/ssh-policy.js).
     if (window.SshPolicy) window.SshPolicy.decorate(entryDiv, serverConf);
+    if (type === 'stdio') {
+        const bundledState = document.createElement('span');
+        bundledState.className = 'ssh-bundled';
+        headerDiv.querySelector('.backend-required').before(bundledState);
+        renderBundledState(entryDiv);
+        for (const input of detailsDiv.querySelectorAll('.server-command-input, .server-args-input')) {
+            input.addEventListener('input', () => renderBundledState(entryDiv));
+        }
+    }
 
     serverListDiv.appendChild(entryDiv);
 }
+
+// --- ssh-mcp backends that don't run the copy bundled with the gateway ---
+// GET /admin/features says where the bundled copy is and whether it is built.
+// Only that copy follows the SSH rules, so other ssh-mcp entries get a badge, and
+// the ones whose command line is fully understood a button that switches them.
+
+/** {entry, version} of the bundled ssh-mcp when it can be used, else null. */
+function bundledSshMcp() {
+    const b = window.adminFeatures?.bundledSshMcp;
+    return b?.built === true && typeof b.entry === 'string' && b.entry ? b : null;
+}
+window.bundledSshMcp = bundledSshMcp;
+
+// Every flag the bundled ssh-mcp reads (KNOWN_FLAGS in its src/cli.ts; a test compares
+// them). It has all flags of ssh-mcp 2.19 plus legacy-algorithms.
+const BUNDLED_SSH_MCP_FLAGS = ['allowUncheckedConfigAcl', 'allowedHosts', 'approvalGrantTtl', 'auditEntropyScan', 'auditTamperEvident',
+    'authFailureLimit', 'bearerToken', 'commandQuota', 'config', 'disableApproval', 'dumpToolHashes', 'group', 'host', 'hostKeyMode',
+    'httpHost', 'httpPort', 'httpSessionTtl', 'insecureHostKey', 'key', 'legacy-algorithms', 'maxChars', 'opaFailClosed', 'opaTimeoutMs',
+    'opaUrl', 'otelEndpoint', 'otelServiceName', 'port', 'rateLimit', 'sessionMax', 'sessionTtl', 'strictConfigAcl', 'timeout',
+    'transport', 'trustProxy', 'trustedProxies', 'user', 'workdir'];
+window.BUNDLED_SSH_MCP_FLAGS = BUNDLED_SSH_MCP_FLAGS;
+
+const NPX_OPTIONS = ['-y', '--yes', '-q', '--quiet', '--prefer-offline', '--prefer-online'];
+const NODE_COMMAND = /^(.*[\\/])?node(js)?(\.exe)?$/i;
+// Node options that take their value as the next argument (src/bundledSshMcp.ts).
+const NODE_VALUE_FLAGS = ['-r', '--require', '--import', '--loader', '--experimental-loader', '--conditions', '-C', '--input-type', '--title', '--env-file'];
+const INSTALLED_SSH_MCP = /^([A-Za-z]:)?[\\/](.*[\\/])?node_modules[\\/]ssh-mcp[\\/]build[\\/]index\.js$/;
+
+/** An exact 2.x version, not newer than the bundled one. */
+function replaceableVersion(version) {
+    const parse = (v) => /^(\d+)\.(\d+)\.(\d+)$/.exec(v ?? '')?.slice(1).map(Number);
+    const v = parse(version);
+    if (!v || v[0] !== 2) return false;
+    const max = parse(bundledSshMcp()?.version);
+    if (!max) return true;
+    const at = [0, 1, 2].find(i => v[i] !== max[i]);
+    return at === undefined || v[at] < max[at];
+}
+
+/**
+ * What the bundled copy can take over from this command line: {version, flags},
+ * version null when nothing in it fixes one; null when the shape is not known.
+ */
+function replaceableSshMcp(command, args) {
+    let version;
+    let flags;
+    if (command === 'npx' || command === 'npx.cmd') {
+        const at = args.findIndex(a => !NPX_OPTIONS.includes(a));
+        const spec = /^ssh-mcp(?:@(.+))?$/.exec(args[at] ?? '');
+        if (!spec) return null;
+        version = spec[1] === 'latest' ? undefined : spec[1];
+        flags = args.slice(at + 1);
+    } else if (NODE_COMMAND.test(command) && INSTALLED_SSH_MCP.test(args[0] ?? '')) {
+        version = /[\\/@](\d+\.\d+\.\d+[^\\/]*)[\\/]node_modules[\\/]ssh-mcp[\\/]/.exec(args[0])?.[1];
+        flags = args.slice(1);
+    } else {
+        return null;
+    }
+    if (version !== undefined && !replaceableVersion(version)) return null;
+    if (flags[0] === '--') flags.shift();
+    return { version: version ?? null, flags };
+}
+
+/** The script this command line has node run, or undefined: the rule of the gateway's isBundledSshMcp. */
+function nodeScript(command, args, windows) {
+    const isNode = (word) => (windows ? /^(.*[\\/])?node(js)?(\.exe)?$/i : /^(.*\/)?node(js)?$/).test(word ?? '');
+    let at = 0;
+    if (!isNode(command)) {
+        if (!/^(.*\/)?env$/.test(command) || !isNode(args[0])) return undefined;
+        at = 1;
+    }
+    for (; at < args.length; at++) {
+        if (args[at] === '--') return args[at + 1];
+        if (!args[at].startsWith('-')) return args[at];
+        if (NODE_VALUE_FLAGS.includes(args[at])) at++;
+    }
+    return undefined;
+}
+
+/** The badge (and, when possible, the button) of an ssh-mcp entry that is not the bundled copy. */
+function renderBundledState(entryDiv) {
+    const box = entryDiv.querySelector('.ssh-bundled');
+    const entry = window.adminFeatures?.bundledSshMcp?.entry;
+    if (!box) return;
+    let args;
+    try { args = ServerArgs.read(entryDiv); } catch { return; } // JSON being typed
+    const command = entryDiv.querySelector('.server-command-input').value.trim();
+    box.replaceChildren();
+    if (typeof entry !== 'string' || !entry || !window.SshPolicy?.isSshMcp({ command, args })) return;
+    const windows = /^([A-Za-z]:[\\/]|\\\\)/.test(entry); // the gateway's platform, by its own path
+    const pathKey = (p) => (windows ? p.replaceAll('/', '\\').toLowerCase() : p);
+    const script = nodeScript(command, args, windows);
+    if (script !== undefined && pathKey(script) === pathKey(entry)) return;
+
+    const badge = document.createElement('span');
+    badge.className = 'ssh-badge warn';
+    badge.textContent = 'not bundled';
+    box.append(badge);
+    if (/[\\/]backends[\\/]ssh-mcp[\\/]build[\\/]index\.js$/i.test(script ?? '')) {
+        // The gateway compares real paths, this page can't.
+        badge.textContent = 'other path';
+        badge.title = `Runs an ssh-mcp from another path than the bundled one (${entry}). If it is a link to the same file, the SSH rules apply; the SSH rules tab shows which hosts they apply to.`;
+        return;
+    }
+    const why = 'This server does not run the ssh-mcp bundled with the gateway, so the SSH rules do not apply to it.';
+    if (!bundledSshMcp()) { badge.title = `${why} The bundled copy is not built on this gateway.`; return; }
+    if (!replaceableSshMcp(command, args)) {
+        badge.title = `${why} Its command line or version is not one this page can switch. Change it by hand: command node, first argument ${entry}, then the flags.`;
+        return;
+    }
+    badge.title = why;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'switch-bundled-button';
+    button.textContent = 'Switch to bundled';
+    button.title = 'Run the ssh-mcp bundled with the gateway instead, with the same flags';
+    button.addEventListener('click', (e) => { e.stopPropagation(); switchToBundled(entryDiv); });
+    box.append(button);
+}
+
+function switchQuestion(name, { version, flags }) {
+    const bundled = bundledSshMcp();
+    const visible = window.SshRules?.visible ?? String;
+    const names = flags.filter(a => a.startsWith('--') && a !== '--').map(a => a.slice(2).split('=')[0]);
+    const unknown = [...new Set(names)].filter(n => !BUNDLED_SSH_MCP_FLAGS.includes(n));
+    const points = [
+        'Environment variables, the key and every flag stay as they are.',
+        'Its tools are pinned and may need approval again (Review tab).',
+        'The bundled copy refuses more by default: the built-in SSH rules, and write commands on protected paths.',
+    ];
+    if (version === null) points.push('This server has no fixed version, so it may be running a newer ssh-mcp than the bundled one.');
+    if (unknown.length) points.push(`It uses flags the bundled copy does not know: ${unknown.map(n => `--${visible(n)}`).join(', ')}. It will not start until they are removed.`);
+    if (!names.includes('legacy-algorithms')) points.push('A host from the OpenSSH 5.x era also needs the argument --legacy-algorithms, which you can add afterwards.');
+    return `Switch "${visible(name)}" to the ssh-mcp bundled with this gateway${bundled.version ? ` (${visible(bundled.version)})` : ''}?\n\n${
+        points.map(p => `- ${p}`).join('\n')}\n\nThis saves the server configuration and reconnects only this server.`;
+}
+
+/**
+ * Saves the configuration the gateway last confirmed with only this server's command
+ * and args changed, so nothing else on the page is saved with it.
+ */
+async function switchToBundled(entryDiv) {
+    if (serverPost) {
+        alert('The server configuration is being saved. Try again when that has finished.');
+        return;
+    }
+    const key = entryDiv.dataset.serverKey;
+    const config = window.currentServerConfig;
+    if (window.isServerConfigDirty === true || !Object.hasOwn(config?.mcpServers ?? {}, key)) {
+        alert('Configuration has unsaved changes. Please save the server configuration before switching.');
+        return;
+    }
+    const conf = config.mcpServers[key];
+    const found = replaceableSshMcp(String(conf.command ?? '').trim(), Array.isArray(conf.args) ? conf.args : []);
+    const bundled = bundledSshMcp();
+    if (!found || !bundled || !confirm(switchQuestion(key, found))) return;
+    showServerNote('');
+    const switched = { ...conf, command: 'node', args: [bundled.entry, ...found.flags] };
+    const focus = (entry) => {
+        if (document.activeElement === document.body) entry?.querySelector('.switch-bundled-button, .reconnect-button')?.focus();
+    };
+    entryDiv.inert = true; // the saved entry replaces it; the rest of the page can be edited meanwhile
+    const saved = await sendServerConfig({ ...config, mcpServers: { ...config.mcpServers, [key]: switched } }, {
+        onSaved: async () => {
+            const [entry] = await showSavedEntries([{ entryDiv, key }]);
+            focus(entry); // the button that was pressed is gone: keep the keyboard on this server
+        },
+    });
+    entryDiv.inert = false;
+    if (!saved && entryDiv.isConnected) focus(entryDiv);
+}
+
+// --- Sending the configuration ---
+let serverPost = null; // the POST /admin/config that is running
+window.isServerSaveRunning = () => serverPost !== null;
+
+/**
+ * POST the whole configuration, then reload. True once it is saved. `onSaved` shows the
+ * saved config (window.currentServerConfig), unless a newer load owns the page;
+ * `afterSave` runs between the save and the reload that starts the servers.
+ */
+async function sendServerConfig(newConfig, { onSaved, onNotSaved, afterSave } = {}) {
+    const status = document.getElementById('save-status');
+    const say = (text, color) => { status.textContent = text; status.style.color = color; };
+    const blocked = serverSaveBlockedReason();
+    if (blocked) { say(`Not saved: ${blocked}`, 'red'); return false; }
+    const generation = serverLoadGeneration; // a load started meanwhile owns the page's state
+    let saved = false;
+    say('Saving server configuration...', 'orange');
+    try {
+        const post = (async () => {
+            const response = await fetch('/admin/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-Config-Revision': window.serverConfigRevision },
+                body: JSON.stringify(newConfig),
+            });
+            const result = await response.json();
+            saved = response.ok && result.success === true;
+            if (saved && generation === serverLoadGeneration) {
+                // The server answers with the saved config re-masked, so freshly
+                // typed secrets don't stay on screen in full; its revision is now the page's.
+                window.serverConfigRevision = response.headers.get('X-Config-Revision') || window.serverConfigRevision;
+                window.currentServerConfig = result.config || newConfig;
+                await onSaved?.();
+            }
+            return { response, result };
+        })();
+        serverPost = post;
+        let response, result;
+        try { ({ response, result } = await post); } finally { serverPost = null; }
+        if (response.status === 409) {
+            // Someone else changed the file after this page loaded it. Keep the
+            // message up (no timeout) and leave the edits on screen.
+            say(`Not saved: ${result.error}`, 'red');
+        } else if (!saved) {
+            say(`Error saving: ${result.error || response.statusText}`, 'red');
+        } else {
+            window.SshRules?.showCleanup(result.sshRulesCleanup);
+            say('Server configuration saved successfully.', 'green');
+            await afterSave?.();
+            if (typeof window.triggerReload === 'function') {
+                await window.triggerReload(status);
+            } else {
+                console.error("triggerReload function not found.");
+                say(`${status.textContent} Reload trigger function not found!`, 'red');
+                clearStatusLater(status, 7000, 'green');
+            }
+        }
+    } catch (error) {
+        // A rename waits for a running reload, longer than a proxy may wait for it.
+        say(`No usable answer to the save (${error.message}). It may have been saved: reload the page to see before you change anything.`, 'red');
+    }
+    if (!saved && generation === serverLoadGeneration) onNotSaved?.();
+    return saved;
+}
+
+/** What the form of an entry holds, to see whether it was edited since. */
+function formState(entryDiv) {
+    return JSON.stringify([...entryDiv.querySelectorAll('input, textarea, select')].map(i => (i.type === 'checkbox' ? i.checked : i.value)));
+}
+
+/**
+ * In an entry that keeps its content after a save: show each value that is still the
+ * one `sent` as the gateway shows it now (secrets masked). One changed since stays.
+ */
+function maskSentValues(entryDiv, sent, saved) {
+    const focused = document.activeElement;
+    const put = (input, isSent, write) => {
+        const run = () => { if (isSent()) write(); };
+        // Not under the cursor: what is typed next would be added to the mask.
+        if (input === focused) input.addEventListener('blur', run, { once: true }); else run();
+    };
+    // `exact`: blanks count in an environment value; the other fields are saved without those around them.
+    const value = (input, before, now, exact = false) => {
+        if (input && typeof now === 'string' && now !== before) put(input, () => input.value === before || (!exact && input.value.trim() === before), () => { input.value = now; });
+    };
+    value(entryDiv.querySelector('.server-url-input'), sent.url, saved.url);
+    value(entryDiv.querySelector('.server-apikey-input'), sent.apiKey, saved.apiKey);
+    value(entryDiv.querySelector('.server-bearertoken-input'), sent.bearerToken, saved.bearerToken);
+    entryDiv.querySelectorAll('.env-var-row').forEach(row => {
+        const name = row.querySelector('.env-key-input').value.trim();
+        if (Object.hasOwn(sent.env ?? {}, name)) value(row.querySelector('.env-value-input'), sent.env[name], saved.env?.[name], true);
+    });
+    const argsInput = entryDiv.querySelector('.server-args-input');
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    if (argsInput && Array.isArray(saved.args) && !same(sent.args, saved.args)) {
+        const isSent = () => { try { return same(ServerArgs.read(entryDiv), sent.args); } catch { return false; } }; // JSON being typed
+        put(argsInput, isSent, () => ServerArgs.write(entryDiv, saved.args));
+    }
+}
+
+/**
+ * Show the saved config in these entries only ({entryDiv, key it was saved as, its
+ * formState at the save and the config sent}). One edited since, or in use, keeps what is in it. Returns
+ * the entry now on the page for each, null when it was deleted meanwhile.
+ */
+async function showSavedEntries(entries) {
+    const focused = document.activeElement;
+    const servers = window.currentServerConfig.mcpServers;
+    const kept = [];
+    const shown = entries.map(({ entryDiv, key, state, sent }) => {
+        if (!entryDiv.isConnected) return null;
+        const keep = state !== undefined && (state !== formState(entryDiv) || entryDiv.contains(focused));
+        if (keep || !Object.hasOwn(servers, key)) {
+            entryDiv.dataset.serverKey = key;
+            delete entryDiv.dataset.newEntry;
+            if (sent && Object.hasOwn(servers, key)) kept.push([entryDiv, sent, servers[key]]);
+            return entryDiv;
+        }
+        renderServerEntry(key, servers[key]);
+        const fresh = serverListDiv.lastElementChild;
+        fresh.classList.toggle('collapsed', entryDiv.classList.contains('collapsed'));
+        entryDiv.replaceWith(fresh);
+        return fresh;
+    });
+    addInstallButtonListeners();
+    // Puts the entries in their groups again, which takes the focus from a field being typed in.
+    const range = [focused?.selectionStart, focused?.selectionEnd];
+    // It also makes a new, empty search box: put the search back.
+    const oldSearch = serverListDiv.querySelector('.layout-search');
+    if (window.LayoutEnhancer) await window.LayoutEnhancer.apply('servers');
+    const search = serverListDiv.querySelector('.layout-search');
+    if (search && oldSearch && search !== oldSearch) {
+        search.value = oldSearch.value;
+        search.dispatchEvent(new Event('input'));
+        if (focused === oldSearch) {
+            search.focus();
+            search.setSelectionRange(...range);
+        }
+    }
+    if (focused !== document.activeElement && focused?.isConnected && serverListDiv.contains(focused)) {
+        focused.focus();
+        if (typeof range[0] === 'number') focused.setSelectionRange(...range);
+    }
+    for (const args of kept) maskSentValues(...args); // after the focus is back: it looks at the focused field
+    if (window.SshPolicy) window.SshPolicy.afterRender(serverListDiv);
+    loadBackendStatus();
+    return shown;
+}
+
+/** A message about the last server save that stays until the next one. */
+function showServerNote(text) {
+    const line = document.getElementById('server-save-note');
+    if (line) line.textContent = text;
+}
+window.showServerNote = showServerNote;
 
 function addInstallButtonListeners() {
     document.querySelectorAll('.install-button').forEach(button => {
@@ -588,7 +924,11 @@ function initializeServerSaveListener() {
         return;
     }
 
-    localSaveConfigButton.addEventListener('click', async () => {
+    // Resolves to true once the configuration is saved. `afterSave` runs between
+    // the save and the reload that starts the servers (the wizard's rule group).
+    const save = async ({ afterSave } = {}) => {
+        while (serverPost) await serverPost.catch(() => {}); // then this one starts from its result
+        showServerNote('');
         const blocked = serverSaveBlockedReason();
         if (blocked) {
             // A failed or unfinished load: never turn an error page into a file.
@@ -596,7 +936,6 @@ function initializeServerSaveListener() {
             localSaveStatus.style.color = 'red';
             return;
         }
-        const generation = serverLoadGeneration; // a load started meanwhile owns the page's state
         localSaveStatus.textContent = 'Saving server configuration...';
         localSaveStatus.style.color = 'orange';
         // POST /admin/config replaces the whole file, so carry over the top-level
@@ -604,6 +943,7 @@ function initializeServerSaveListener() {
         // ...); only mcpServers is rebuilt from the form.
         const newConfig = { ...(window.currentServerConfig || {}), mcpServers: {} };
         const entries = localServerListDiv.querySelectorAll('.server-entry');
+        const sent = [];
         let isValid = true;
         let errorMsg = '';
 
@@ -746,6 +1086,7 @@ function initializeServerSaveListener() {
                      if (lacks('installDirectory') && isEmpty(serverData.installCommands) && entryDiv.dataset.installDirManuallyEdited !== 'true') delete serverData.installDirectory;
                  }
                  newConfig.mcpServers[newKey] = serverData;
+                 sent.push({ entryDiv, key: newKey, state: formState(entryDiv), sent: serverData });
                  const header = entryDiv.querySelector('.server-header');
                  if(header) header.style.border = '';
             }
@@ -758,51 +1099,17 @@ function initializeServerSaveListener() {
             return;
         }
 
-        try {
-            const headers = { 'Content-Type': 'application/json', 'X-Config-Revision': window.serverConfigRevision };
-            const response = await fetch('/admin/config', {
-                method: 'POST',
-                headers,
-                body: JSON.stringify(newConfig)
-            });
-            const result = await response.json();
-            if (response.status === 409) {
-                // Someone else changed the file after this page loaded it. Keep the
-                // message up (no timeout) and leave the edits on screen.
-                localSaveStatus.textContent = `Not saved: ${result.error}`;
-                localSaveStatus.style.color = 'red';
-                return;
-            }
-            if (response.ok && result.success) {
-                localSaveStatus.textContent = 'Server configuration saved successfully.';
-                localSaveStatus.style.color = 'green';
-                if (generation === serverLoadGeneration) {
-                    // The server answers with the saved config re-masked, so freshly
-                    // typed secrets don't stay on screen in full; its revision is now the page's.
-                    window.serverConfigRevision = response.headers.get('X-Config-Revision') || window.serverConfigRevision;
-                    window.currentServerConfig = result.config || newConfig;
-                    window.isServerConfigDirty = false;
-                    renderServerConfig(window.currentServerConfig);
-                }
-                if (typeof window.triggerReload === 'function') {
-                    await window.triggerReload(localSaveStatus);
-                } else {
-                     console.error("triggerReload function not found.");
-                     localSaveStatus.textContent += ' Reload trigger function not found!';
-                     localSaveStatus.style.color = 'red';
-                     clearStatusLater(localSaveStatus, 7000, 'green');
-                }
-            } else {
-                localSaveStatus.textContent = `Error saving: ${result.error || response.statusText}`;
-                localSaveStatus.style.color = 'red';
-                 clearStatusLater(localSaveStatus, 5000, 'green');
-            }
-        } catch (error) {
-            localSaveStatus.textContent = `Network error saving: ${error.message}`;
-            localSaveStatus.style.color = 'red';
-             clearStatusLater(localSaveStatus, 5000, 'green');
-        }
-    });
+        // Cleared before the save, so an edit made while it runs marks the page again.
+        const wasDirty = window.isServerConfigDirty;
+        window.isServerConfigDirty = false;
+        return sendServerConfig(newConfig, {
+            afterSave,
+            onSaved: () => (window.isServerConfigDirty ? showSavedEntries(sent) : renderServerConfig(window.currentServerConfig)),
+            onNotSaved: () => { window.isServerConfigDirty ||= wasDirty; },
+        });
+    };
+    localSaveConfigButton.addEventListener('click', () => save());
+    window.saveServerConfig = save;
 }
 
 // Expose functions to be called from script.js
@@ -820,7 +1127,10 @@ window.addNewServerEntry = function(type) {
         return;
     }
     let newKeyNumber = 1;
-    while (window.currentServerConfig && window.currentServerConfig.mcpServers && window.currentServerConfig.mcpServers.hasOwnProperty(`new_${type}_server_${newKeyNumber}`)) {
+    // On the page counts too: an entry added while a save ran is not in the config it returned.
+    const taken = (name) => Object.hasOwn(window.currentServerConfig?.mcpServers ?? {}, name)
+        || [...serverListDiv.querySelectorAll('.server-entry')].some(e => e.dataset.serverKey === name);
+    while (taken(`new_${type}_server_${newKeyNumber}`)) {
         newKeyNumber++;
     }
     const newKey = `new_${type}_server_${newKeyNumber}`;

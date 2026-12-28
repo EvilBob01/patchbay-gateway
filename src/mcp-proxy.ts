@@ -15,7 +15,7 @@ import { liveServers, startBackends, cleanupBackends } from './backends.js';
 
 // The backend side's public API (backends.ts), for sse.ts, adminApi.ts and the tests.
 export { setModernNotifier, probeBackend, getReadiness, getBackendStatus, reconnectBackendNow, onBackendStateChanged,
-  updateBackendConnections, refreshBackendConnection, getToolPinState, onToolPinsChanged, recheckToolPins,
+  updateBackendConnections, reloadBackends, withReloadLock, stopBackends, refreshBackendConnection, getToolPinState, onToolPinsChanged, recheckToolPins,
   approveToolPin, rejectToolPin, approveBackendToolPins, getCurrentProxyState } from './backends.js';
 
 global.EventSource = eventsource.EventSource;

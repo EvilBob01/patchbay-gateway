@@ -1,0 +1,393 @@
+# Known failing ssh-mcp tests on Windows (Node 22), "<file> > <full name>".
+# Environmental only, and all but four HTTP tests also fail on unpatched upstream 2.35.0:
+# - config files in %TEMP%, where Windows lets other accounts write. With TMP and TEMP set
+#   to a folder only this account, SYSTEM and Administrators can write, all of these pass
+#   but one, whose Windows group (Power Users) may not exist.
+# - localhost ECONNRESET and timeouts in the HTTP transport and connect-retry tests. They
+#   flake with machine load, so this is the union of several runs, unpatched ones included.
+# Tests that cannot pass in the vendored copy are excluded in
+# scripts/test-ssh-mcp.mjs, not listed here.
+# Regenerate: node scripts/test-ssh-mcp.mjs --write-baseline (then union reruns)
+test/e2e/config-reload.e2e.test.ts > E2E — discovery after reload-config reflects description edits and removal on the same MCP client
+test/unit/cli/config-source.test.ts > loadAppConfig tags the config with its source carries the ssh config files read, and what they keep the transfer root from, into the startup config
+test/unit/cli/config-source.test.ts > loadAppConfig tags the config with its source reports an explicit --config file as source file
+test/unit/cli/config-source.test.ts > loadConfigWithDigest and aclOptionsFromArgv loadConfigWithDigest loads a file through the startup validation path, with its hash
+test/unit/config/config-failure-reporting.test.ts > loadConfigWithDigest distinguishes "absent" from "unusable" does not report malformed TOML as not-found
+test/unit/config/loader-lazy-home.test.ts > loadConfigWithDigest home lookup asks for it once a profile sets sshConfigHost
+test/unit/config/loader-lazy-home.test.ts > loadConfigWithDigest home lookup does not ask for the home directory when no profile sets sshConfigHost
+test/unit/config/loader-lazy-home.test.ts > loadConfigWithDigest home lookup reports the configured ssh config paths it can without the home directory
+test/unit/config/loader-lazy-home.test.ts > loadConfigWithDigest local user lookup loads a config with no sshConfigHost while userInfo() throws
+test/unit/config/loader-lazy-home.test.ts > loadConfigWithDigest local user lookup refuses an sshConfigHost profile with no User anywhere when userInfo() throws, even with USER set
+test/unit/config/loader.test.ts > checkPermissions accepts an ordinary Windows file
+test/unit/config/loader.test.ts > checkPermissions passes for 0600 file
+test/unit/config/loader.test.ts > duplicate profile names refuse to start, naming the field path and the index it repeats
+test/unit/config/loader.test.ts > getProfile ambiguous selection names the candidates and both ways out
+test/unit/config/loader.test.ts > getProfile ambiguous selection refuses to guess between several profiles
+test/unit/config/loader.test.ts > getProfile ambiguous selection still resolves when only one profile exists
+test/unit/config/loader.test.ts > getProfile ambiguous selection still resolves when the caller names one
+test/unit/config/loader.test.ts > getProfile returns default profile when no name given
+test/unit/config/loader.test.ts > getProfile returns named profile
+test/unit/config/loader.test.ts > getProfile throws for unknown profile
+test/unit/config/loader.test.ts > loadConfigWithDigest applies per-profile overrides for session limits
+test/unit/config/loader.test.ts > loadConfigWithDigest cascades every [defaults] key into profiles that omit it
+test/unit/config/loader.test.ts > loadConfigWithDigest falls back to schema defaults when [defaults] is absent
+test/unit/config/loader.test.ts > loadConfigWithDigest lets a profile override outputTruncation
+test/unit/config/loader.test.ts > loadConfigWithDigest lets an explicit profile value override [defaults]
+test/unit/config/loader.test.ts > loadConfigWithDigest loads a single-line profile description as written, tabs and quotes included
+test/unit/config/loader.test.ts > loadConfigWithDigest loads a valid config with defaults applied
+test/unit/config/loader.test.ts > loadConfigWithDigest reads a profile that writes the two defaults out the same as one that leaves them unset
+test/unit/config/loader.test.ts > loadConfigWithDigest reads an independent sudo keychain entry with SSH key authentication
+test/unit/config/loader.test.ts > loadConfigWithDigest reads defaults.sshConfigIncludeRoots and rejects a non-list
+test/unit/config/loader.test.ts > loadConfigWithDigest reads defaults.sshConfigPath as given
+test/unit/config/loader.test.ts > loadConfigWithDigest reads keyboardInteractive and connectTimeoutMs per profile, 'off' and 20000 by default
+test/unit/config/loader.test.ts > loadConfigWithDigest reads sshConfigHost on a profile and keeps the explicit host and user
+test/unit/config/loader.test.ts > loadConfigWithDigest refuses a keyboardInteractive mode it does not know, and the old boolean
+test/unit/config/loader.test.ts > loadConfigWithDigest rejects a line break in a profile description (CR)
+test/unit/config/loader.test.ts > loadConfigWithDigest rejects a line break in a profile description (form feed)
+test/unit/config/loader.test.ts > loadConfigWithDigest rejects a line break in a profile description (line separator)
+test/unit/config/loader.test.ts > loadConfigWithDigest rejects a line break in a profile description (multiline TOML)
+test/unit/config/loader.test.ts > loadConfigWithDigest rejects a line break in a profile description (next line)
+test/unit/config/loader.test.ts > loadConfigWithDigest rejects a line break in a profile description (paragraph separator)
+test/unit/config/loader.test.ts > loadConfigWithDigest rejects a line break in a profile description (trailing LF)
+test/unit/config/loader.test.ts > loadConfigWithDigest rejects a line break in a profile description (vertical tab)
+test/unit/config/loader.test.ts > loadConfigWithDigest rejects a non-string defaults.sshConfigPath
+test/unit/config/loader.test.ts > loadConfigWithDigest rejects config with no profiles
+test/unit/config/loader.test.ts > loadConfigWithDigest rejects malformed TOML
+test/unit/config/loader.test.ts > loadConfigWithDigest rejects malformed sudo keychain entry ""
+test/unit/config/loader.test.ts > loadConfigWithDigest rejects malformed sudo keychain entry "/account"
+test/unit/config/loader.test.ts > loadConfigWithDigest rejects malformed sudo keychain entry "a b/c"
+test/unit/config/loader.test.ts > loadConfigWithDigest rejects malformed sudo keychain entry "a/b/c"
+test/unit/config/loader.test.ts > loadConfigWithDigest rejects malformed sudo keychain entry "service"
+test/unit/config/loader.test.ts > loadConfigWithDigest rejects malformed sudo keychain entry "service/"
+test/unit/config/loader.test.ts > loadConfigWithDigest rejects unknown profile keys instead of silently dropping them
+test/unit/config/loader.test.ts > loadConfigWithDigest rejects with SshConfigError when the ssh config uses a refused directive
+test/unit/config/loader.test.ts > loadConfigWithDigest reports no ssh config sources when no profile uses sshConfigHost
+test/unit/config/loader.test.ts > loadConfigWithDigest resolves an sshConfigHost profile to the same Profile as its written-out twin
+test/unit/config/loader.test.ts > loadConfigWithDigest takes connectTimeoutMs from 1000 to 600000 whole milliseconds, and nothing else
+test/unit/config/loader.test.ts > loadConfigWithDigest takes the user from the local account when the ssh config sets none
+test/unit/config/loader.test.ts > loadConfigWithDigest the streaming transfer settings defaults to a byte cap and an idle budget that are coherent with each other
+test/unit/config/loader.test.ts > loadConfigWithDigest the streaming transfer settings has no transferRoot unless the operator wrote one
+test/unit/config/loader.test.ts > loadConfigWithDigest the streaming transfer settings lets a profile override the cap and the budget but not the root
+test/unit/config/loader.test.ts > loadConfigWithDigest the streaming transfer settings reads a transferRoot from [defaults]
+test/unit/config/loader.test.ts > loadConfigWithDigest the streaming transfer settings refuses a zero or negative cap rather than reading it as unlimited
+test/unit/config/max-chars.test.ts > a real cap still caps a per-profile cap overrides an unlimited default
+test/unit/config/max-chars.test.ts > a real cap still caps rejects a command over an explicit limit
+test/unit/config/max-chars.test.ts > a real cap still caps the default cap is unchanged when nothing is set
+test/unit/config/max-chars.test.ts > commandMaxChars = 0 means unlimited accepts a command longer than the default cap
+test/unit/config/max-chars.test.ts > commandMaxChars = 0 means unlimited leaves no literal 0 anywhere in the resolved config
+test/unit/config/max-chars.test.ts > commandMaxChars = 0 means unlimited resolves to the same value --maxChars=none produces
+test/unit/config/max-chars.test.ts > commandMaxChars = 0 means unlimited uncaps only the profile that asked, not its siblings
+test/unit/config/max-chars.test.ts > commandMaxChars = 0 means unlimited works as a per-profile override too
+test/unit/config/max-chars.test.ts > negatives are still rejected fails at load rather than parsing into a grant of nothing
+test/unit/config/max-chars.test.ts > negatives are still rejected rejects a negative per-profile override
+test/unit/config/reload.test.ts > ConfigReloader: a defect after the swap began closes every connection when one cannot list or describe its sessions
+test/unit/config/reload.test.ts > ConfigReloader: a defect after the swap began is audited, reported in status, and resolves rather than rejects
+test/unit/config/reload.test.ts > ConfigReloader: a refused reload changes nothing a bad denylist regex
+test/unit/config/reload.test.ts > ConfigReloader: a refused reload changes nothing a cross-check failure
+test/unit/config/reload.test.ts > ConfigReloader: a refused reload changes nothing a schema violation
+test/unit/config/reload.test.ts > ConfigReloader: a refused reload changes nothing a schema violation under a role and gro…
+test/unit/config/reload.test.ts > ConfigReloader: a refused reload changes nothing a transferRoot change (some -> none)
+test/unit/config/reload.test.ts > ConfigReloader: a refused reload changes nothing a transferRoot change (some -> other)
+test/unit/config/reload.test.ts > ConfigReloader: a refused reload changes nothing audits a refusal as one config:reload deny with the error
+test/unit/config/reload.test.ts > ConfigReloader: a refused reload changes nothing duplicate profile names
+test/unit/config/reload.test.ts > ConfigReloader: a refused reload changes nothing malformed TOML
+test/unit/config/reload.test.ts > ConfigReloader: a refused reload changes nothing masks role and group names in a schema issue path
+test/unit/config/reload.test.ts > ConfigReloader: a refused reload changes nothing names the TOML position and the path, not the source text
+test/unit/config/reload.test.ts > ConfigReloader: a refused reload changes nothing names the denylist without quoting the pattern
+test/unit/config/reload.test.ts > ConfigReloader: a refused reload changes nothing names the schema issue paths and codes, not the received values
+test/unit/config/reload.test.ts > ConfigReloader: a refused reload changes nothing source: 'flags'
+test/unit/config/reload.test.ts > ConfigReloader: a refused reload changes nothing zero profiles
+test/unit/config/reload.test.ts > ConfigReloader: an applied reload audits one config:reload allow and one session:close per closed session
+test/unit/config/reload.test.ts > ConfigReloader: an applied reload closes a chain of bastions from the far end inwards
+test/unit/config/reload.test.ts > ConfigReloader: an applied reload closes a dependent before the bastion it runs through
+test/unit/config/reload.test.ts > ConfigReloader: an applied reload does not start closing the bastion until its dependent has finished closing
+test/unit/config/reload.test.ts > ConfigReloader: an applied reload hashes the bytes and records the outcome in status
+test/unit/config/reload.test.ts > ConfigReloader: an applied reload never prints a value from the file
+test/unit/config/reload.test.ts > ConfigReloader: an applied reload reports a failed close and still closes the others
+test/unit/config/reload.test.ts > ConfigReloader: an applied reload reports the diff, policy change, closures and session-fixed fields
+test/unit/config/reload.test.ts > ConfigReloader: an applied reload reports the startup hash and load time of a file-started server
+test/unit/config/reload.test.ts > ConfigReloader: an applied reload swaps the policy rules and the kept connection profile
+test/unit/config/reload.test.ts > ConfigReloader: concurrency (Review Focus 3) coalesces reloads asked for while one is running into one more run
+test/unit/config/reload.test.ts > ConfigReloader: concurrency (Review Focus 3) runs a reload asked for while one is running only after it, on the file as it is then
+test/unit/config/reload.test.ts > ConfigReloader: formatOutcome says what a failure left behind a failure after the swap began says it may be partially applied, not that nothing changed
+test/unit/config/reload.test.ts > ConfigReloader: formatOutcome says what a failure left behind a refusal says nothing was changed
+test/unit/config/reload.test.ts > ConfigReloader: policyChanged is measured against the live rules compares with the rules the engine runs on, even after a partial failure
+test/unit/config/reload.test.ts > ConfigReloader: policyChanged is measured against the live rules compiles the rules once per reload and installs that compilation
+test/unit/config/reload.test.ts > ConfigReloader: policyChanged is measured against the live rules is false when only a profile changed
+test/unit/config/reload.test.ts > ConfigReloader: policyChanged is measured against the live rules is true when the denylist changed
+test/unit/config/reload.test.ts > ConfigReloader: quota counters survive a reload keeps the spend and reads the new limit live
+test/unit/config/reload.test.ts > ConfigReloader: sshConfigHost profiles hands the gate the configured ssh config path even before any profile uses it
+test/unit/config/reload.test.ts > ConfigReloader: sshConfigHost profiles hands the transfer-root gate the ssh config files and include roots each applied reload read
+test/unit/config/reload.test.ts > ConfigReloader: sshConfigHost profiles prints no ssh config suffix when no profile uses sshConfigHost
+test/unit/config/reload.test.ts > ConfigReloader: sshConfigHost profiles re-reads the ssh config: only the profile that uses it changes, and only its connection closes
+test/unit/config/reload.test.ts > ConfigReloader: sshConfigHost profiles refuses a reload whose ssh config now has a refused directive, and keeps the previous config
+test/unit/config/reload.test.ts > ConfigReloader: the hash is of the bytes that were parsed reads the file once and hashes that buffer
+test/unit/config/reload.test.ts > ConfigReloader: transferRoot none -> some is allowed and sets localPath.transferRoot
+test/unit/config/reload.test.ts > ConfigReloader: unconfigured startup reloads into a configured server once the file is written
+test/unit/config/session-ttl-zero.test.ts > session TTLs in the config file a 0 idle timeout produces a session that never idle-expires
+test/unit/config/session-ttl-zero.test.ts > session TTLs in the config file accepts 0 for the absolute cap as well
+test/unit/config/session-ttl-zero.test.ts > session TTLs in the config file accepts 0 for the idle timeout and keeps it as 0
+test/unit/config/session-ttl-zero.test.ts > session TTLs in the config file still honours a finite value
+test/unit/config/session-ttl-zero.test.ts > session TTLs in the config file takes a per-profile 0 for the absolute cap too, without leaking it
+test/unit/config/session-ttl-zero.test.ts > session TTLs in the config file works as a per-profile override, and does not leak to a sibling
+test/unit/config/ssh-config/reader-handle-errors.test.ts > readSshConfig file handle failures reports a failed close of an included file at the Include line
+test/unit/config/ssh-config/reader-handle-errors.test.ts > readSshConfig file handle failures reports a failed close of the top-level file as an operator error
+test/unit/config/ssh-config/reader-handle-errors.test.ts > readSshConfig file handle failures reports a failed stat of an included file at the Include line
+test/unit/config/ssh-config/reader.test.ts > readSshConfig flattens Host blocks into cond and dir entries
+test/unit/config/ssh-config/reader.test.ts > readSshConfig gives an Include inside a Host block outer=[id] and block=null
+test/unit/config/ssh-config/reader.test.ts > readSshConfig reads Include globs in sorted order and lists sources in read order
+test/unit/config/ssh-config/reader.test.ts > readSshConfig refuses a config that includes itself
+test/unit/config/ssh-config/reader.test.ts > readSshConfig refuses a file larger than 1 MiB
+test/unit/config/ssh-config/reader.test.ts > readSshConfig refuses a wildcard in a directory segment
+test/unit/config/ssh-config/reader.test.ts > readSshConfig reports the sha256 of each file's own bytes, top-level and included
+test/unit/config/ssh-config/reader.test.ts > readSshConfig treats an Include with no matches as empty
+test/unit/config/ssh-config/reader.test.ts > readSshConfig, fix round 1 accepts an Include with a ~/.ssh path
+test/unit/config/ssh-config/reader.test.ts > readSshConfig, fix round 1 caps the number of files read
+test/unit/config/ssh-config/reader.test.ts > readSshConfig, fix round 1 does not let a wildcard match a leading dot, as OpenSSH glob does not
+test/unit/config/ssh-config/reader.test.ts > readSshConfig, fix round 1 loads a top-level file outside .ssh
+test/unit/config/ssh-config/reader.test.ts > readSshConfig, fix round 1 reads hidden files when the pattern itself starts with a dot
+test/unit/config/ssh-config/reader.test.ts > readSshConfig, fix round 1 refuses a bracket class in an Include pattern
+test/unit/config/ssh-config/reader.test.ts > readSshConfig, fix round 1 refuses a bracket in a directory segment of an Include
+test/unit/config/ssh-config/reader.test.ts > readSshConfig, fix round 1 refuses a literal directory Include without a raw error
+test/unit/config/ssh-config/reader.test.ts > readSshConfig, fix round 1 refuses a sibling directory that shares the .ssh prefix
+test/unit/config/ssh-config/reader.test.ts > readSshConfig, fix round 1 refuses an Include of another user's home
+test/unit/config/ssh-config/reader.test.ts > readSshConfig, fix round 1 sorts glob matches, skips subdirectories
+test/unit/config/ssh-config/reader.test.ts > readSshConfig, fix round 1 tracks outer ids through nested includes
+test/unit/config/ssh-config/reader.test.ts > readSshConfig, fix round 1 treats a glob in a missing directory as no match
+test/unit/config/ssh-config/reader.test.ts > readSshConfig, fix round 1 treats a missing literal Include target as no match
+test/unit/config/ssh-config/reader.test.ts > readSshConfig, includeRoots does not accept a sibling that shares a root prefix
+test/unit/config/ssh-config/reader.test.ts > readSshConfig, includeRoots ignores a root that does not exist
+test/unit/config/ssh-config/reader.test.ts > readSshConfig, includeRoots reads an Include under an extra root
+test/unit/config/ssh-config/reader.test.ts > readSshConfig, includeRoots still refuses an Include outside ~/.ssh and every extra root
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig TOML port wins even when it equals the default
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig allows ProxyCommand none but not with extra arguments
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig chooses the first existing IdentityFile
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig compares certificate paths normalised, including a ~/ TOML keyRef
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig detects a cycle through derived vias
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig does not consult IdentityFile at all when auth is not key
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig expands %d %r %u %n %h %p and ~ in IdentityFile
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig fails for an unknown alias
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig fails when no IdentityFile exists
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig fails when the local user is unavailable and needed
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig fills host/user from HostName/User with tokens
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig fills keyRef only when config.toml auth is absent or "key"
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig fills port from config and validates range
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig honours defaults.sshConfigPath and returns the sources
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig ignores CertificateFile when no keyRef was set or chosen
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig ignores ProxyJump none and refuses a hop at the profile itself
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig keeps TOML values for host, user, keyRef, cert and connectTimeoutMs
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig keeps a TOML via
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig leaves the default agent auth when every IdentityFile is a .pub
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig lets Match host and Match user see the config.toml host and user
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig lets whichever of ProxyCommand none and ProxyJump comes first win
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig maps ConnectTimeout to milliseconds within range
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig maps ProxyJump to the profile by sshConfigHost, then by name
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig normalises IdentityFile paths
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig predicts the certificate of a ~ TOML keyRef from $HOME, as the connect reads it
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig reads an Include under defaults.sshConfigIncludeRoots, with ~/ expanded
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig refuses CanonicalizeHostname yes
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig refuses IPv6 style ProxyJump hosts and accepts ssh://
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig refuses KnownHostsCommand /bin/x
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig refuses LocalCommand echo
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig refuses PermitLocalCommand yes
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig refuses ProxyCommand ssh -W %h:%p x
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig refuses ProxyUseFdpass yes
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig refuses RemoteCommand echo
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig refuses a ConnectTimeout that is not a whole number of seconds
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig refuses a ProxyJump user or port that disagrees
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig refuses an Include outside ~/.ssh when no extra root covers it
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig refuses other tokens in HostName and User
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig refuses unknown tokens and ${ in IdentityFile
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig refuses unmatched, ambiguous and multi-hop ProxyJump
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig requires IdentityFile and CertificateFile to be absolute or ~/
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig sets cert when CertificateFile matches the key
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig sets keyRef from IdentityFile and leaves auth absent, so the agent is kept
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig skips .pub IdentityFile candidates
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig skips IdentityFile candidates that are not regular files
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig skips IdentityFile none
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig still refuses when TOML sets via or host
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig treats yes/true and no/false as synonyms in refusals
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig trims sshConfigHost and sshConfigPath, and skips blank aliases
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig uses 22 for %p when no port is set
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig uses the TOML port for %p
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig uses the alias as host and local user as user by default
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: keywords and values lexed as OpenSSH lexes them does not refuse an empty CertificateFile in a block that does not apply, or one config.toml overrides
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: keywords and values lexed as OpenSSH lexes them does not refuse an empty ConnectTimeout in a block that does not apply, or one config.toml overrides
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: keywords and values lexed as OpenSSH lexes them does not refuse an empty HostName in a block that does not apply, or one config.toml overrides
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: keywords and values lexed as OpenSSH lexes them does not refuse an empty IdentityFile in a block that does not apply, or one config.toml overrides
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: keywords and values lexed as OpenSSH lexes them does not refuse an empty Port in a block that does not apply, or one config.toml overrides
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: keywords and values lexed as OpenSSH lexes them does not refuse an empty ProxyJump in a block that does not apply, or one config.toml overrides
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: keywords and values lexed as OpenSSH lexes them does not refuse an empty User in a block that does not apply, or one config.toml overrides
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: keywords and values lexed as OpenSSH lexes them reads a quoted Host keyword as a Host line, so HostName comes from the right block
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: keywords and values lexed as OpenSSH lexes them reads a quoted ProxyJump keyword as ProxyJump
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: keywords and values lexed as OpenSSH lexes them refuses an applied CertificateFile with no value or an empty one, at its line
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: keywords and values lexed as OpenSSH lexes them refuses an applied ConnectTimeout with no value or an empty one, at its line
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: keywords and values lexed as OpenSSH lexes them refuses an applied HostName with no value or an empty one, at its line
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: keywords and values lexed as OpenSSH lexes them refuses an applied IdentityFile with no value or an empty one, at its line
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: keywords and values lexed as OpenSSH lexes them refuses an applied Port with no value or an empty one, at its line
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: keywords and values lexed as OpenSSH lexes them refuses an applied ProxyJump with no value or an empty one, at its line
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: keywords and values lexed as OpenSSH lexes them refuses an applied User with no value or an empty one, at its line
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: keywords and values lexed as OpenSSH lexes them refuses an empty IdentityFile even after the one that is chosen, as every applied one is obtained
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: no refusal quotes the value CanonicalizeHostname
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: no refusal quotes the value CertificateFile does not match IdentityFile
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: no refusal quotes the value CertificateFile must be absolute
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: no refusal quotes the value CertificateFile uses an unsupported token
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: no refusal quotes the value ConnectTimeout is not a whole number
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: no refusal quotes the value ConnectTimeout out of range
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: no refusal quotes the value HostName uses an unsupported token
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: no refusal quotes the value IdentityFile must be absolute
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: no refusal quotes the value IdentityFile uses an unsupported token
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: no refusal quotes the value KnownHostsCommand
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: no refusal quotes the value LocalCommand
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: no refusal quotes the value PermitLocalCommand
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: no refusal quotes the value Port out of range
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: no refusal quotes the value ProxyCommand
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: no refusal quotes the value ProxyJump is not understood
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: no refusal quotes the value ProxyJump target matches no profile
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: no refusal quotes the value ProxyUseFdpass
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: no refusal quotes the value RemoteCommand
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: no refusal quotes the value User uses an unsupported token
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: no refusal quotes the value disagrees with profile
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: no refusal quotes the value multi-hop ProxyJump
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: one value per directive does not look at a ProxyJump that ProxyCommand none overrides
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: one value per directive does not refuse a second argument in a block that does not apply
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: one value per directive reads ProxyJump  u@bastion:22 #x as OpenSSH does
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: one value per directive reads ProxyJump bastion # trailing comment as OpenSSH does
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: one value per directive reads ProxyJump=bastion as OpenSSH does
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: one value per directive refuses ProxyJump "bastion"
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: one value per directive refuses ProxyJump "none"
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: one value per directive refuses ProxyJump 'bastion'
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: one value per directive refuses ProxyJump bas\ tion
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: one value per directive refuses ProxyJump bastion x
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: one value per directive refuses ProxyJump bastion#c
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: one value per directive refuses an applied "ConnectTimeout 5" with a second argument
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: one value per directive refuses an applied "HostName h" with a second argument
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: one value per directive refuses an applied "Port 22" with a second argument
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: one value per directive refuses an applied "User u" with a second argument
+test/unit/config/ssh-config/resolve.test.ts > applySshConfig: one value per directive refuses an applied IdentityFile or CertificateFile with a second argument
+test/unit/config/trusted-host-key.test.ts > the shipped config.default.toml parses, and arms no host key pin
+test/unit/config/trusted-host-key.test.ts > trustedHostKey in the config schema accepts a fingerprint
+test/unit/config/trusted-host-key.test.ts > trustedHostKey in the config schema refuses a whitespace-only pin for the same reason
+test/unit/config/trusted-host-key.test.ts > trustedHostKey in the config schema refuses an empty pin instead of silently ignoring it
+test/unit/config/trusted-host-key.test.ts > trustedHostKey in the config schema trims surrounding whitespace rather than refusing every key
+test/unit/config/windows-acl.live.test.ts > Windows ACL check, against real ACLs accepts a file that only its owner can reach
+test/unit/config/windows-acl.live.test.ts > Windows ACL check, against real ACLs leaves SYSTEM and Administrators in place after the fix
+test/unit/config/windows-acl.live.test.ts > Windows ACL check, against real ACLs loads unverified when the operator asks for it
+test/unit/config/windows-acl.live.test.ts > Windows ACL check, against real ACLs names the principal and the path, not just the fact of a refusal
+test/unit/config/windows-acl.live.test.ts > Windows ACL check, against real ACLs prescribes a directory command that actually fixes the directory
+test/unit/config/windows-acl.live.test.ts > Windows ACL check, against real ACLs prescribes commands that actually fix an explicit grant
+test/unit/config/windows-acl.live.test.ts > Windows ACL check, against real ACLs prescribes commands that actually fix inherited access
+test/unit/config/windows-acl.live.test.ts > Windows ACL check, against real ACLs refuses a file granted to BUILTIN\Users
+test/unit/config/windows-acl.live.test.ts > Windows ACL check, against real ACLs refuses a file granted to Everyone
+test/unit/config/windows-acl.live.test.ts > Windows ACL check, against real ACLs refuses a file granted to a group no denylist would have named
+test/unit/config/windows-acl.live.test.ts > Windows ACL check, against real ACLs refuses rather than loading when the ACL cannot be read
+test/unit/config/windows-acl.live.test.ts > Windows ACL check, against real ACLs refuses when the directory is open even though the file is not
+test/unit/config/windows-acl.live.test.ts > Windows ACL check, against real ACLs reports a path icacls will not describe as unknown rather than clean
+test/unit/config/windows-acl.live.test.ts > the default posture, against a real ACL reports a broad ACL and loads the config anyway
+test/unit/policy/policy-config.test.ts > [policy] roleBindings applies a denylist from config
+test/unit/policy/policy-config.test.ts > [policy] roleBindings behaves exactly like the compiled defaults when no [policy] section exists
+test/unit/policy/policy-config.test.ts > [policy] roleBindings grants privileged to admin on prod, which the defaults refuse
+test/unit/policy/policy-config.test.ts > [policy] roleBindings leaves the tiers and roles the override never mentions on their defaults
+test/unit/policy/policy-config.test.ts > [policy] roleBindings makes a custom role real, and refuses to start when nothing defines it
+test/unit/policy/policy-config.test.ts > [policy] roleBindings makes a custom tier real, and refuses to start when nothing defines it
+test/unit/policy/policy-config.test.ts > [policy] roleBindings treats an empty class list as a real lockdown, not as unset
+test/unit/policy/policy-config.test.ts > [policy] validation explains an empty role or tier name instead of saying only that the key is invalid
+test/unit/policy/policy-config.test.ts > [policy] validation names the role a reserved tier sits under, not just the tier
+test/unit/policy/policy-config.test.ts > [policy] validation names the root in a top-level validation error instead of an empty path
+test/unit/policy/policy-config.test.ts > [policy] validation names the unrecognised section rather than failing generically
+test/unit/policy/policy-config.test.ts > [policy] validation refuses roleBindings that is not a table
+test/unit/policy/policy-config.test.ts > [policy] validation rejects a misspelled command class at load
+test/unit/policy/policy-config.test.ts > [policy] validation rejects a role named prototype
+test/unit/policy/policy-config.test.ts > [policy] validation rejects a role or tier named __proto__ rather than accepting one that cannot exist
+test/unit/policy/policy-config.test.ts > [policy] validation rejects an unknown key inside [policy] rather than dropping it
+test/unit/policy/policy-config.test.ts > [policy] validation reports every reserved name rather than stopping at the first
+test/unit/policy/policy-config.test.ts > startup coherence accepts a config with no [policy] section at all
+test/unit/policy/policy-config.test.ts > startup coherence accepts a custom role and tier that a profile actually uses
+test/unit/policy/policy-config.test.ts > startup coherence rejects a profile whose group nothing defines
+test/unit/policy/policy-config.test.ts > startup coherence rejects a profile whose inferred tier nothing defines
+test/unit/policy/policy-config.test.ts > startup coherence rejects a roleBindings block no profile can reach
+test/unit/policy/policy-config.test.ts > startup coherence rejects a tier key no profile can reach
+test/unit/policy/policy-config.test.ts > startup coherence reports every problem at once rather than the first
+test/unit/ssh/connect-retry.test.ts > a connection whose handshake was cut short leaves no cached attempt behind after a failure
+test/unit/ssh/connect-retry.test.ts > a connection whose handshake was cut short tries again instead of replaying the first failure forever
+test/unit/tools/config-tools.test.ts > reload-config hands the reload the JSON-RPC id of the tools/call that asked for it
+test/unit/tools/config-tools.test.ts > reload-config is not approval-gated, and the reloader audits the attempt
+test/unit/tools/config-tools.test.ts > reload-config is registered, with an optional action of status or reload
+test/unit/tools/config-tools.test.ts > reload-config on an unconfigured server, answers status and reloads a file written since startup
+test/unit/tools/config-tools.test.ts > reload-config reload applies a valid file and returns formatOutcome
+test/unit/tools/config-tools.test.ts > reload-config reload of a refused config returns isError and the refusal, quoting nothing from the file
+test/unit/tools/config-tools.test.ts > reload-config reports status by default: path, source, loadedAt and sha256, and no file contents
+test/unit/tools/config-tools.test.ts > reload-config returns isError with a safe message when reload rejects
+test/unit/tools/config-tools.test.ts > reload-config status after a failure past the swap says so, and not that nothing changed
+test/unit/tools/config-tools.test.ts > reload-config status after a refused reload says refused, and that nothing changed
+test/unit/tools/config-tools.test.ts > reload-config status includes a summary of the last reload
+test/unit/tools/config-tools.test.ts > reload-config status: ssh config sources names the ssh config file the startup load read, with its digest
+test/unit/tools/config-tools.test.ts > reload-config status: ssh config sources says none when no ssh config was read
+test/unit/transport/http-modern-approval.test.ts > HTTP 2026-07-28 approvals aborts an in-flight modern request when the HTTP server shuts down
+test/unit/transport/http-modern-approval.test.ts > HTTP 2026-07-28 approvals answers 500 when the modern server factory throws
+test/unit/transport/http-modern-approval.test.ts > HTTP 2026-07-28 approvals answers a sessionless gateway-shaped tools/call with input_required and runs on the retry
+test/unit/transport/http-modern-approval.test.ts > HTTP 2026-07-28 approvals enforces the standard headers on the modern path
+test/unit/transport/http-modern-approval.test.ts > HTTP 2026-07-28 approvals keeps the 2025-era path on elicitInput next to it
+test/unit/transport/http.test.ts > HTTP transport — /health endpoint returns healthy status
+test/unit/transport/http.test.ts > HTTP transport — /status endpoint returns server status
+test/unit/transport/http.test.ts > HTTP transport — 2026-07-28 checks auth before the modern envelope is served
+test/unit/transport/http.test.ts > HTTP transport — 2026-07-28 checks the Host before the modern envelope is served
+test/unit/transport/http.test.ts > HTTP transport — 2026-07-28 checks the rate limit before the modern envelope is served
+test/unit/transport/http.test.ts > HTTP transport — 404 returns 404 for unknown path
+test/unit/transport/http.test.ts > HTTP transport — a spent budget comes back recovers after the interval Retry-After advertises
+test/unit/transport/http.test.ts > HTTP transport — auth accepts request with correct token
+test/unit/transport/http.test.ts > HTTP transport — auth lists each profile's sshConfigHost in /status
+test/unit/transport/http.test.ts > HTTP transport — auth rejects malformed authorization header
+test/unit/transport/http.test.ts > HTTP transport — auth rejects request with wrong token
+test/unit/transport/http.test.ts > HTTP transport — auth rejects request without bearer token
+test/unit/transport/http.test.ts > HTTP transport — auth serves /health without authentication
+test/unit/transport/http.test.ts > HTTP transport — body size limit rejects body larger than 1MB with a 413 and closes the connection
+test/unit/transport/http.test.ts > HTTP transport — failed authentication is throttled leaves the unauthenticated liveness probe alone
+test/unit/transport/http.test.ts > HTTP transport — failed authentication is throttled makes a correct token wait too, once the budget is spent
+test/unit/transport/http.test.ts > HTTP transport — failed authentication is throttled says how long to wait
+test/unit/transport/http.test.ts > HTTP transport — failed authentication is throttled spends the budget on failures and then answers 429
+test/unit/transport/http.test.ts > HTTP transport — one /64 is one client charges every address in a /64 to one failure budget
+test/unit/transport/http.test.ts > HTTP transport — one /64 is one client charges every address in a /64 to one request budget
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle admits an initialize while one in progress fills the last slot, and makes room when that one is admitted
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle answers 500 when creating the server fails, and frees what the initialize held
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle counts concurrent initialization reservations against the session cap
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle counts idle time from when a request finishes, not from when it started
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle does not LRU-evict a slow POST while its tool call is in flight
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle does not evict anyone for an initialize that is refused after admission checks
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle does not evict for another initialize that is still in progress and is then refused
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle does not expire a session while its SSE stream is open, and does once it closes
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle does not expire a slow POST at the TTL boundary and expires it after completion
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle does not let an unauthenticated request trigger the idle sweep
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle does not let two initializes at the cap claim the same session
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle evicts an idle session without a stream before one holding its SSE stream
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle evicts the LRU when every session holds only an open SSE stream
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle evicts the least recently active session at admission, not the one claimed if it was used since
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle evicts the least-recently-active session at the cap and admits a new one
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle expires an idle session with 404 and closes its transport and McpServer
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle frees the claim of an initialize whose client disconnects at the cap
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle handles DELETE and its transport close callback only once
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle passes over a claimed session that opens its SSE stream before admission
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle passes over a claimed session that starts a request before admission
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle refreshes idle time on each completed request
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle releases an in-flight POST when the client aborts
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle releases an in-flight counter when a tool returns an error
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle reports aggregate MCP session counters from /status
+test/unit/transport/http.test.ts > HTTP transport — session lifecycle returns 503 with session counters when every session has a slow POST
+test/unit/transport/http.test.ts > HTTP transport — sessions rejects a non-initialize POST that carries no session id
+test/unit/transport/http.test.ts > HTTP transport — sessions rejects an unknown session id instead of silently starting a new one
+test/unit/transport/http.test.ts > HTTP transport — the budget is keyed by client gives each forwarded client its own budget when a proxy is trusted
+test/unit/transport/http.test.ts > HTTP transport — the budget is keyed by client ignores the header when no proxy is trusted, so it cannot be used to reset
+test/unit/transport/http.test.ts > HTTP transport — the default limit is the documented one allows exactly ten failures, the number the README documents
+test/unit/transport/http.test.ts > HTTP transport — the failure limit can be turned off answers 401 for every attempt when the limit is 0
+test/unit/transport/http.test.ts > HTTP transport — the failure limit is on without being asked for throttles after the default number of failures
+test/unit/transport/http.test.ts > HTTP transport — the request 429 carries the exact wait Retry-After counts down within a token's interval
+test/unit/transport/http.test.ts > HTTP transport — the request budget is per client a client that spends its budget leaves another client's whole
+test/unit/transport/http.test.ts > HTTP transport — the request budget is per client charges /status and an authenticated 404, and says so in a JSON-RPC envelope
+test/unit/transport/http.test.ts > HTTP transport — the request budget is per client never charges or refuses the liveness probe
+test/unit/transport/http.test.ts > HTTP transport — the request budget without the failure budget still tells clients apart with --authFailureLimit=0
+test/unit/transport/http.test.ts > HTTP transport — the request budget without the failure budget warns that clients share a budget behind an untrusted proxy
+test/unit/transport/http.test.ts > HTTP transport — the request limiter admits exactly its limit three through, then throttled — a fresh bucket, so the boundary is exact
+test/unit/transport/http.test.ts > HTTP transport — the throttle only charges failures a working client never spends its own budget
+test/unit/transport/http.test.ts > HTTP transport — the two 429s are distinguishable a failed attempt never touches the request budget
+test/unit/transport/http.test.ts > HTTP transport — the two 429s are distinguishable the auth throttle says which throttle it is
+test/unit/transport/http.test.ts > HTTP transport — the two budgets stay separate a request-limit 429 does not count as a failed authentication

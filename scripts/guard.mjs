@@ -15,7 +15,11 @@
 //   node scripts/guard.mjs --staged   scan the index; run by the pre-commit hook
 //
 // A line containing `guard:allow` is skipped by the identifier scan (use it for
-// a deliberate test fixture, never for a real address). Configuration, all
+// a deliberate test fixture, never for a real address). Vendored upstream files
+// listed in backends/ssh-mcp/UPSTREAM-FILES.sha256 skip the identifier scan
+// while their content still matches the listed hash; gitleaks still scans them,
+// except for the known synthetic findings in .gitleaksignore (also only while
+// the file is unmodified). A patched file is scanned like any other. Configuration, all
 // per-clone and none of it committed:
 //
 //   denylist   $PATCHBAY_DENYLIST, else `git config patchbay.denylist`, else
@@ -23,6 +27,7 @@
 //   required   $PATCHBAY_REQUIRE_DENYLIST=1 or `git config patchbay.requireDenylist
 //              true`: a missing denylist fails instead of warning
 //   gitleaks   $GITLEAKS, else `git config patchbay.gitleaks`, else on PATH
+import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -53,6 +58,22 @@ function readContent(file) {
 const files = listFiles().filter(f => !SKIP.test(f));
 const contents = new Map(files.map(f => [f, readContent(f)]));
 
+// --- vendored upstream files (backends/ssh-mcp) --------------------------
+// Third-party code whose addresses we do not own. A file listed in the manifest
+// with a matching sha256 is unmodified; any edit makes it an ordinary file again.
+const VENDOR_DIR = 'backends/ssh-mcp/';
+const repoFile = (rel) => {
+  try { return STAGED ? execFileSync('git', ['show', `:${rel}`], { cwd: ROOT, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }).toString('utf8')
+                 : readFileSync(path.join(ROOT, rel), 'utf8'); } catch { return ''; }
+};
+const vendored = new Map();
+for (const line of repoFile(VENDOR_DIR + 'UPSTREAM-FILES.sha256').split(/\r?\n/)) {
+  const m = /^([0-9a-f]{64}) [ *](.+)$/.exec(line.trim());
+  if (m) vendored.set(VENDOR_DIR + m[2], m[1]);
+}
+const isUnmodifiedVendored = (file, buf) =>
+  vendored.get(file) === createHash('sha256').update(buf).digest('hex');
+
 // --- 1. gitleaks -------------------------------------------------------------
 function findGitleaks() {
   const candidates = [process.env.GITLEAKS, gitConfig('patchbay.gitleaks'), 'gitleaks'].filter(Boolean);
@@ -75,6 +96,15 @@ if (!gitleaks) {
       mkdirSync(path.dirname(dest), { recursive: true });
       writeFileSync(dest, buf);
     }
+    // Known synthetic findings in unmodified vendored files (repo .gitleaksignore,
+    // entries "path:rule:line"). gitleaks fingerprints carry the scanned folder's
+    // path, so they are rewritten for the copy. A patched file gets no exemption.
+    const ignore = repoFile('.gitleaksignore').split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#')).flatMap(l => {
+      const file = l.slice(0, l.indexOf(':'));
+      return contents.has(file) && isUnmodifiedVendored(file, contents.get(file))
+        ? [dir.replaceAll('\\', '/') + '/' + l, dir + path.sep + l] : [];
+    });
+    if (ignore.length) writeFileSync(path.join(dir, '.gitleaksignore'), ignore.join('\n') + '\n');
     const r = spawnSync(gitleaks, ['dir', dir, '--no-banner', '--no-color', '--verbose', '--redact', '--log-level', 'warn'], { encoding: 'utf8' });
     if (r.status !== 0) {
       // Report repo-relative paths, whichever slash style gitleaks printed.
@@ -121,6 +151,7 @@ if (existsSync(denylistPath)) {
 
 for (const [file, buf] of contents) {
   if (buf.includes(0)) continue; // binary
+  if (isUnmodifiedVendored(file, buf)) continue;
   const lines = buf.toString('utf8').split(/\r?\n/);
   lines.forEach((line, i) => {
     if (line.includes('guard:allow')) return;

@@ -48,6 +48,7 @@ writeFileSync(process.env.MCP_TOOL_POLICY_PATH, JSON.stringify({
 
 process.chdir(dir);
 const P = await import(pathToFileURL(path.join(BUILD, 'mcp-proxy.js')).href);
+const { auditDrained } = await import(pathToFileURL(path.join(BUILD, 'audit.js')).href);
 const { cleanup, createServerInstance } = await P.createServer();
 
 test.after(async () => {
@@ -86,7 +87,8 @@ async function session(identity) {
 }
 
 async function auditLines() {
-  await new Promise(r => setTimeout(r, 150)); // writes are fire-and-forget
+  await new Promise(r => setTimeout(r, 150)); // lines are queued around the answer
+  await auditDrained();
   const file = path.join(AUDIT_DIR, `tools-call-${new Date().toISOString().slice(0, 10)}.jsonl`);
   if (!existsSync(file)) return [];
   return readFileSync(file, 'utf-8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));

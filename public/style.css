@@ -152,6 +152,22 @@ header .header-top-row h1::before {
     border-radius: 999px;
     flex-shrink: 0;
 }
+#ai-lock-badge {
+    margin-left: auto;
+    padding: .3rem .75rem;
+    font-size: .8rem;
+    border-radius: 999px;
+    white-space: nowrap;
+    text-decoration: none;
+    color: var(--accent-contrast);
+    border: 1px solid color-mix(in srgb, var(--accent-contrast) 35%, transparent);
+    background: color-mix(in srgb, var(--accent-contrast) 8%, transparent);
+}
+#ai-lock-badge.unlocked {
+    font-weight: 650;
+    background: color-mix(in srgb, var(--accent-contrast) 24%, transparent);
+    border-style: dashed;
+}
 #logout-button:hover { background: color-mix(in srgb, var(--accent-contrast) 26%, transparent); }
 
 /* ------------------------------------------------------------------- nav */
@@ -395,11 +411,11 @@ button:disabled, .add-button:disabled { opacity: .55; cursor: not-allowed; }
 .server-entry[data-backend-state="reconnecting"] .server-header h3::before { background: var(--warning); box-shadow: 0 0 0 3px var(--warning-soft); }
 .server-entry[data-backend-state="failed"] .server-header h3::before { background: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
 .server-entry[data-backend-state="inactive"] .server-header h3::before { background: var(--text-muted); box-shadow: none; }
-.server-entry .server-header .reconnect-button {
+.server-entry .server-header .reconnect-button, .server-entry .server-header .switch-bundled-button {
     background: var(--surface-2); color: var(--text-muted); border: 1px solid var(--border);
     padding: .2rem .55rem; font-size: .76rem; font-weight: 550; border-radius: 6px;
 }
-.server-entry .server-header .reconnect-button:hover { color: var(--text); border-color: var(--border-strong); background: var(--surface-3); }
+.server-entry .server-header .reconnect-button:hover, .server-entry .server-header .switch-bundled-button:hover { color: var(--text); border-color: var(--border-strong); background: var(--surface-3); }
 
 .server-active-label, .tool-enable-label {
     display: inline-flex;
@@ -620,6 +636,7 @@ footer a { color: var(--text-muted); }
 .choice small { color: var(--text-muted); font-weight: 400; }
 .choice strong { font-weight: 620; }
 
+.wz-ssh-fields select { margin-bottom: 1rem; }
 .wizard-hint { font-size: .82rem; color: var(--text-muted); margin: -.4rem 0 1rem; }
 .wizard-actions { display: flex; align-items: center; gap: .5rem; margin: 0 0 1rem; }
 .wizard-spacer { flex: 1; }
@@ -849,6 +866,8 @@ footer a { color: var(--text-muted); }
    (public/ssh-policy.js)
    ========================================================================== */
 .ssh-badges { display: inline-flex; flex-wrap: wrap; gap: .3rem; margin-left: .5rem; vertical-align: middle; }
+.ssh-bundled { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
+#server-save-note, #wz-review-group, #wz-rule-group-hint { overflow-wrap: anywhere; }
 .ssh-badge {
     font-size: .68rem; font-weight: 600; padding: .05rem .45rem; border-radius: 999px; white-space: nowrap;
     color: var(--text-muted); background: var(--surface-3); border: 1px solid var(--border-strong);
@@ -869,7 +888,7 @@ fieldset.ssh-policy legend { font-weight: 640; padding: 0 .3rem; }
 .ssh-policy-table th, .ssh-policy-table td { text-align: left; padding: .2rem .8rem .2rem 0; border-bottom: 1px solid var(--border-strong); }
 .ssh-filter-bar { display: flex; align-items: center; gap: .5rem; margin: .4rem 0 .6rem; font-size: .9rem; }
 .ssh-filter-bar label { margin: 0; white-space: nowrap; }
-.ssh-filter-bar select { width: auto; }
+.ssh-filter-bar select { width: auto; min-width: 0; }
 .server-entry.ssh-filter-hidden { display: none !important; }
 
 /* Review tab: rug-pull protection (tool-pins.js) */
@@ -891,3 +910,115 @@ fieldset.ssh-policy legend { font-weight: 640; padding: 0 .3rem; }
     border-radius: 6px;
 }
 .feature-disabled-message { color: var(--warning); font-weight: 600; margin: 0 0 6px; }
+
+/* ==========================================================================
+   SSH rules tab (public/ssh-rules.js)
+   ========================================================================== */
+.ssh-rules-busy { cursor: progress; }
+#sshrules-section select, #ssh-rules-form select, .wz-ssh-fields select {
+    width: 100%; max-width: 100%; padding: .5rem .6rem; font: inherit; font-size: .9rem;
+    color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+}
+#sshrules-section select:focus-visible, #sshrules-section input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#sshrules-section li, #sshrules-section td, #sshrules-section p, #sshrules-section h3, .ssh-rules-layer, #ssh-rules-mark-modal li { overflow-wrap: anywhere; }
+.ssh-rules-panel { background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-md); padding: .8rem 1rem; margin: 0 0 1rem; }
+.ssh-rules-panel .error-message:empty { display: none; }
+.ssh-rules-lock { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1.25rem; }
+.ssh-rules-check { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin: 0; }
+#ssh-rules-relock { width: 5.5em; margin: 0; padding: .3rem .5rem; }
+#ssh-rules-lock-toggle { width: 18px; height: 18px; }
+
+.ssh-rules-banner { border: 1px solid var(--border-strong); border-left-width: 4px; border-radius: var(--radius-sm); padding: .6rem .9rem; margin: 0 0 .75rem; font-size: .9rem; background: var(--surface); }
+.ssh-rules-banner p { margin: .2rem 0; }
+.ssh-rules-banner ul { margin: .2rem 0; padding-left: 1.2rem; }
+.ssh-rules-banner.warn { border-color: var(--warning); background: linear-gradient(var(--warning-soft), var(--warning-soft)), var(--surface); }
+.ssh-rules-banner.danger { border-color: var(--danger); background: linear-gradient(var(--danger-soft), var(--danger-soft)), var(--surface); }
+.ssh-rules-banner.info { border-left-color: var(--accent); }
+
+.ssh-rules-layer-row { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-bottom: .55rem; }
+.ssh-rules-layer-row button { margin: 0; }
+.ssh-rules-layer-title { flex: 0 0 5.5rem; font-size: .82rem; font-weight: 600; color: var(--text-muted); }
+.ssh-rules-layer, .ssh-rules-choice button {
+    background: var(--surface); color: var(--text); border-color: var(--border-strong);
+    padding: .35rem .7rem; font-size: .84rem; max-width: 100%;
+}
+.ssh-rules-layer:hover, .ssh-rules-choice button:hover { background: var(--surface-3); }
+.ssh-rules-layer[aria-pressed="true"], .ssh-rules-choice button[aria-pressed="true"] {
+    background: color-mix(in srgb, var(--accent) 14%, var(--surface)); border-color: var(--accent); font-weight: 680;
+}
+.ssh-rules-layer[aria-pressed="true"]::before, .ssh-rules-choice button[aria-pressed="true"]::before { content: "\2713"; }
+
+.ssh-rules-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin: .4rem 0; }
+.ssh-rules-actions button { margin: 0; }
+.ssh-rules-field input, .ssh-rules-field select { margin-bottom: .75rem; }
+.ssh-rules-mono, #sshrules-section td code { font-family: var(--mono); }
+#ssh-rules-table { margin-top: 1.25rem; }
+.ssh-rules-table { width: 100%; border-collapse: collapse; font-size: .9rem; margin-top: .5rem; }
+.ssh-rules-table th { text-align: left; font-size: .8rem; color: var(--text-muted); }
+.ssh-rules-table th, .ssh-rules-table td { padding: .55rem .75rem .55rem 0; border-bottom: 1px solid var(--border); vertical-align: top; }
+.ssh-rules-table td:last-child { padding-right: 0; }
+.ssh-rules-table th:nth-child(2) { min-width: 10rem; }
+.ssh-rules-label { display: block; font-weight: 560; }
+.ssh-rules-match { display: block; margin-top: .25rem; font-size: .84rem; color: var(--text-muted); }
+.ssh-rules-table .ssh-badge { margin-left: .4rem; }
+.ssh-rules-source { display: block; font-size: .82rem; }
+.ssh-rules-source.inherited { color: var(--text-muted); font-style: italic; }
+.is-off .ssh-rules-state { color: var(--warning); }
+.ssh-rules-choice { display: inline-flex; }
+.ssh-rules-choice button { margin: 0 0 0 -1px; border-radius: 0; white-space: nowrap; }
+.ssh-rules-choice button:first-child { border-radius: var(--radius-sm) 0 0 var(--radius-sm); margin-left: 0; }
+.ssh-rules-choice button:last-child { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+.ssh-rules-choice button:focus-visible { z-index: 1; }
+
+.ssh-rules-host-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: .75rem; }
+.ssh-rules-host { border: 1px solid var(--border); border-radius: var(--radius-md); padding: .8rem 1rem; min-width: 0; }
+.ssh-rules-host-head { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-bottom: .5rem; }
+.ssh-rules-host-head strong { min-width: 0; }
+.ssh-rules-host-head .ssh-policy-note { margin: 0; }
+
+#ssh-rules-json-note:empty { display: none; }
+.ssh-rules-pick { align-items: center; margin-top: -.35rem; }
+#ssh-rules-dock { max-height: 45vh; overflow-y: auto; }
+.ssh-rules-bar { position: sticky; bottom: .5rem; z-index: 5; }
+.ssh-rules-bar .ssh-rules-banner { margin: .75rem 0 0; box-shadow: var(--shadow-lg); }
+.ssh-rules-bar .ssh-rules-banner.warn { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.ssh-rules-bar .ssh-rules-banner.warn button { margin: 0; }
+.ssh-rules-status { margin: .75rem 0 0; padding: .5rem .9rem; font-size: .9rem; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); box-shadow: var(--shadow); }
+.ssh-rules-status:empty { display: none; }
+.ssh-rules-status.ok { color: var(--success); }
+.ssh-rules-status.error { color: var(--danger); }
+.ssh-rules-modal-actions { flex-wrap: wrap; }
+.modal-actions #ssh-rules-mark-save { background: var(--accent); color: var(--accent-contrast); border-color: transparent; }
+.modal-actions #ssh-rules-mark-save:hover { background: color-mix(in srgb, var(--accent) 86%, black); }
+
+/* The unlocked badge ("… relocks HH:MM") is too wide for one row with the title on a phone. */
+@media (max-width: 480px) {
+    .header-top-row { flex-wrap: wrap; gap: .4rem .75rem; }
+    header .header-top-row h1 { flex: 1 1 100%; padding-left: 4px; }
+    #ai-lock-badge { margin-left: 0; padding: .3rem .6rem; font-size: .74rem; }
+    #logout-button { margin-left: auto; }
+}
+/* The 3D map (public/ssh-rules-3d.js) */
+#ssh-rules-3d-toggle { width: 18px; height: 18px; }
+#ssh-rules-3d-note:empty { margin: 0; } /* not hidden: a hidden live region may stay silent */
+#ssh-rules-layers { scroll-margin-top: 9rem; }
+.ssh-rules-3d-view { position: relative; height: min(520px, 70vh); margin-top: .6rem; overflow: hidden; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.ssh-rules-3d-view[hidden] { display: none; }
+.ssh-rules-3d-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: pan-y; cursor: grab; }
+.ssh-rules-3d-labels { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.ssh-rules-3d-label { position: absolute; left: 0; top: 0; display: flex; padding: 0 .35rem; white-space: pre; font-size: .75rem; line-height: 1.25rem; color: var(--text); background: color-mix(in srgb, var(--surface) 82%, transparent); border-radius: 4px; }
+.ssh-rules-3d-name { max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
+.ssh-rules-3d-spoken { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
+.ssh-rules-3d-label.defaults, .ssh-rules-3d-label.group { font-weight: 650; }
+.ssh-rules-3d-label.blocked { color: var(--danger); font-weight: 650; background: var(--surface); outline: 1px solid var(--danger); }
+#sshrules-section .ssh-rules-3d-tip { position: absolute; left: .6rem; bottom: .5rem; max-width: calc(100% - 1.2rem); margin: 0; padding: .15rem .5rem; font-size: .82rem; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; pointer-events: none; }
+.ssh-rules-3d-tip:empty { display: none; }
+.ssh-rules-3d-controls { position: absolute; top: .5rem; right: .5rem; display: flex; gap: .3rem; }
+.ssh-rules-3d-controls button { margin: 0; }
+@media (max-width: 620px) {
+    .ssh-rules-layer-title { flex-basis: 100%; }
+    .ssh-rules-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .ssh-rules-table, .ssh-rules-table tbody, .ssh-rules-table tr, .ssh-rules-table td { display: block; }
+    .ssh-rules-table tr { border-bottom: 1px solid var(--border); padding: .6rem 0; }
+    .ssh-rules-table td { border: 0; padding: .15rem 0; }
+}

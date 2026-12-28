@@ -66,7 +66,7 @@ Read it first:
    that **tag** rather than `main`, so you know exactly which version you are reading:
 
    ```bash
-   TAG=v1.3.1   # the release you picked
+   TAG=v1.4.0   # the release you picked
    curl -fsSLO "https://raw.githubusercontent.com/EvilBob01/patchbay-gateway/$TAG/scripts/install.sh"
    ```
 
@@ -192,10 +192,10 @@ checkout with `git archive --prefix=patchbay-gateway/ -o source.tgz HEAD`.
 
 ## Trying it locally from source
 
-On any machine with Git and Node.js 20+ (Linux, macOS or Windows):
+On any machine with Git and Node.js 20.6+ (Linux, macOS or Windows):
 
 ```bash
-git clone --branch v1.3.1 --single-branch https://github.com/EvilBob01/patchbay-gateway.git
+git clone --branch v1.4.0 --single-branch https://github.com/EvilBob01/patchbay-gateway.git
 cd patchbay-gateway
 npm ci --ignore-scripts
 npm run build
@@ -246,7 +246,7 @@ need only different package names.
 
 | | |
 |---|---|
-| **Node.js** | 20 or newer (22 LTS recommended), with `npm` and `npx`. Debian 13 ships Node 20 (`apt install nodejs npm`). On older releases, use the NodeSource apt repository or a tarball from nodejs.org. |
+| **Node.js** | 20.6 or newer (22 LTS recommended), with `npm` and `npx`. Debian 13 ships Node 20 (`apt install nodejs npm`). On older releases, use the NodeSource apt repository or a tarball from nodejs.org. |
 | **Build tools** | `build-essential` and `python3`. The admin terminal's `node-pty` module is compiled during `npm install`. |
 | **git** | To clone and upgrade. |
 | **Backends** | Whatever your MCP servers need. Many stdio servers start with `npx` or `uvx`, so give the service user a writable home for their caches. |
@@ -254,7 +254,7 @@ need only different package names.
 ```bash
 sudo apt update
 sudo apt install -y nodejs npm git build-essential python3
-node --version   # must print v20 or newer
+node --version   # must print v20.6 or newer
 ```
 
 ### 2. Get the code and build it

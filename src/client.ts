@@ -5,6 +5,7 @@ import { EventSource } from 'eventsource';
 import { logger } from './logger.js'; // Import logger functions
 import { VERSION } from './version.js';
 import { backendError } from './mcpErrors.js';
+import { bundledEnv, isBundledSshMcp, warnIfMissedBundled, withGatewayEnv } from './bundledSshMcp.js';
 
 // --- Protocol era per backend ------------------------------------------------
 //
@@ -147,7 +148,11 @@ export function createTransport(name: string, cfg: TransportConfig, reconnect = 
     return { transport: new SSEClientTransport(new URL(cfg.url), sseTransportOptions(headers)), transportType: 'sse' };
   }
   if (isStdioConfig(cfg)) {
-    const transport = new StdioClientTransport({ command: cfg.command, args: cfg.args, env: stdioEnv(cfg.env) });
+    // The bundled ssh-mcp gets the gateway's PATCHBAY_SSH_* vars; they win over cfg.env.
+    const bundled = isBundledSshMcp(cfg);
+    if (!bundled) warnIfMissedBundled(name, cfg);
+    const env = bundled ? withGatewayEnv(stdioEnv(cfg.env), bundledEnv(name, cfg)) : stdioEnv(cfg.env);
+    const transport = new StdioClientTransport({ command: cfg.command, args: cfg.args, env });
     logger.debug(`  Configured Stdio transport for ${name}${tag}`);
     return { transport, transportType: 'stdio' };
   }

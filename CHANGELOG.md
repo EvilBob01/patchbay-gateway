@@ -1,5 +1,57 @@
 # Changelog
 
+## 1.4.0 (2026-12-27)
+
+### Added
+
+- **SSH rules: choose which commands are refused on your SSH hosts.** A new **SSH rules**
+  tab sets the never-allowed commands for all hosts, a group or one host, and takes rules
+  of your own: a pattern, or a folder to protect. An AI can change rules only while an
+  admin has unlocked it and the tool policy names the tool. The gateway's own files are
+  protected on the host you mark as its machine. An optional 3D map shows the layers and
+  lights up a host when a command is refused. See [ssh-rules.md](docs/ssh-rules.md).
+- **ssh-mcp is bundled** (2.35.0 with Patchbay's changes). New SSH hosts use it, and
+  **Switch to bundled** in the Servers tab moves an existing one over. Its tools differ from
+  older copies, so they need approval in the Review tab, and a flag it does not know stops it
+  from starting. Hosts on another copy keep working but don't follow the SSH rules. Old hosts can be reached with
+  `--legacy-algorithms`, per host, without the patch script.
+- **Backend plugins in the Add Server wizard.** A backend installed on the gateway host
+  can ship a `patchbay-plugin.json` manifest (id, title, command, arguments with
+  `{field}` placeholders, environment, and the fields to ask for). Every installed
+  plugin appears as a choice of its own in the wizard, with a form built from its
+  fields; password fields are masked in the review step. The gateway scans
+  `PATCHBAY_PLUGINS_DIR` (default `/opt/patchbay-backends`) and a bad manifest is
+  skipped with a warning. New admin endpoint `GET /admin/plugins`. See
+  [plugins.md](docs/plugins.md).
+- **Add Server wizard: Custom command.** A fifth type for a backend installed on the
+  gateway and started by a plain command (a script, a binary, a locally installed
+  package), which the wizard had no path for. It takes the command, arguments (one per
+  line, so an argument with spaces stays one argument), environment as `KEY=value`
+  lines and an optional install directory, and writes a stdio entry. The review step
+  now shows environment values and bearer tokens as `********` for every type; the
+  saved entry keeps the real values.
+
+### Fixed
+
+- **The Windows client installer changes the config Claude Desktop reads.** Versions
+  from the Microsoft Store can keep their data outside `%APPDATA%\Claude`; the installer
+  reported success there and changed a file the app doesn't read. It now finds the right
+  folder, updates any other config in use too, and names each file it changed. Accented
+  and other non-ASCII text in the config is no longer garbled, a second run keeps the
+  first backup, and if one config can't be read, none are changed. After upgrading, run
+  `installer-base/build-base.sh` on the gateway again, or its bundles keep the old script.
+- **`npm run build` and `npm ci` work without `node-pty`.** On a machine that can't compile
+  this optional module the build stopped with TS2307, although only the admin terminal needs it.
+- **The admin page stops reconnecting once your session has ended.** It asked again every
+  minute for as long as the tab was open. It now tries again when you come back to the page,
+  and keeps what you typed.
+
+### Security
+
+- **`cross-spawn` 7.0.6 to 7.1.2, `hono` 4.13.23 to 4.13.28.** `cross-spawn` starts the
+  gateway's stdio backends, and older versions allowed command injection on Windows
+  (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f).
+
 ## 1.3.1 (2026-12-18)
 
 ### Added

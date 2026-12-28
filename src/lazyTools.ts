@@ -13,6 +13,7 @@ import { currentLazyIndex, mayUse, searchTokensFor, currentCollapsePlan } from '
 import type { InstanceContext } from './instanceContext.js';
 import { visibleTools, notFound, heldRefError, resolveRef, type VisibleTool } from './toolLookup.js';
 import { forwardToolCall, type ToolCallAuditCtx } from './toolCall.js';
+import { authorizeSshRulesTool, handleSshRulesTool, refuseSetThroughRead, sshRulesActionOf, sshRulesToolName } from './sshRulesTools.js';
 
 /** How this caller uses a tool from here: by name, or through call_read/call_write. */
 const howToUse = (inst: InstanceContext, v: VisibleTool, toolClass: 'read' | 'write'): string => {
@@ -38,7 +39,7 @@ export const handleActivate = async (inst: InstanceContext, backend: string, aud
   if (allowed.length === 0) throw notFound(`${backend}${currentSeparator}activate`);
   const overrides = currentToolConfig.tools || {};
   const lazy = currentLazyIndex();
-  const published = allowed.map(v => overrides[v.key]?.exposedName || v.key).filter(n => !isMetaName(lazy, n)).sort();
+  const published = allowed.map(v => overrides[v.key]?.exposedName || v.key).filter(n => !isMetaName(lazy, n) && !sshRulesActionOf(n)).sort();
   if (era === 'modern') {
     // Not listed for 2026-07-28 clients (see tools/list), but a client may
     // still call it by name: describe and route, change nothing.
@@ -85,6 +86,18 @@ export const handleGatewayTool = async (inst: InstanceContext, action: GatewayAc
     }
     if (typeof args.tool !== 'string' || !args.tool) {
       throw gatewayError(-32602, `${metaName} needs "tool": "<backend>/<tool>", as ${gatewayToolName('search_tools', currentSeparator)} returns it.`);
+    }
+    // The gateway's own SSH rule tools: the same handler, so the same checks, as
+    // a direct call. set is a write tool whatever "toolClass" says.
+    const own = sshRulesActionOf(args.tool);
+    if (own) {
+      audit.tool = sshRulesToolName(own, currentSeparator);
+      audit.arguments = inner ?? {};
+      if (own === 'ssh_rules_set' && action === 'call_read') {
+        await authorizeSshRulesTool(own, identity, audit);
+        refuseSetThroughRead(identity, metaName);
+      }
+      return handleSshRulesTool(own, inner, identity, audit);
     }
     const ref = resolveRef(args.tool);
     // Unknown: exactly the error a direct call to that name gets.

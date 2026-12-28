@@ -66,6 +66,7 @@ import { logger } from './logger.js';
 import { configPath } from './paths.js';
 import type { CallerIdentity } from './identity.js';
 import { compileTrifecta, DEFAULT_TRIFECTA, type TrifectaConfig } from './trifecta.js';
+import { GATEWAY_PREFIX } from './lazy.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const TOOL_POLICY_PATH = process.env.MCP_TOOL_POLICY_PATH
@@ -131,6 +132,8 @@ interface Matcher {
   tool: RegExp;
   /** The tool part is "*" (or only stars): the pattern names the whole backend. */
   wholeBackend: boolean;
+  /** The pattern names one gateway tool outright: "patchbay/<tool>", no "*". */
+  gatewayTool: boolean;
 }
 
 /** What the rest of the gateway asks. Pure; safe to call many times per request. */
@@ -138,6 +141,13 @@ export interface CompiledPolicy {
   /** False when no policy file exists -- the "nothing configured" fast path. */
   configured: boolean;
   decide(req: AuthzRequest): AuthzDecision;
+  /**
+   * Is the request allowed by an allow pattern that names the gateway tool
+   * outright ("patchbay/ssh_rules_set")? "*", "patchbay/*" and any other
+   * pattern with a "*" do not count, nor does having no policy at all. A
+   * wildcard allow beside the explicit one takes nothing away; deny still wins.
+   */
+  explicitlyAllows(req: AuthzRequest): boolean;
   /**
    * May this identity see and use the backend's resources, resource templates
    * and prompts? Whole-backend rules only; see the note at the top of the file.
@@ -175,7 +185,7 @@ function compilePattern(p: unknown, where: string): Matcher {
   if (typeof p !== 'string' || p.length === 0) {
     throw new Error(`${where}: patterns must be non-empty strings`);
   }
-  if (p === '*') return { backend: /^.*$/, tool: /^.*$/, wholeBackend: true };
+  if (p === '*') return { backend: /^.*$/, tool: /^.*$/, wholeBackend: true, gatewayTool: false };
   const slash = p.indexOf('/');
   // Require the separator: a bare "forgejo" is ambiguous (backend? tool?) and
   // the safe reading of an ambiguous security rule is "reject the file".
@@ -183,7 +193,10 @@ function compilePattern(p: unknown, where: string): Matcher {
     throw new Error(`${where}: pattern "${p}" must be "*" or "<backend>/<tool>" (use "${p}/*" for a whole backend)`);
   }
   const toolGlob = p.slice(slash + 1);
-  return { backend: globToRegExp(p.slice(0, slash)), tool: globToRegExp(toolGlob), wholeBackend: /^\*+$/.test(toolGlob) };
+  return {
+    backend: globToRegExp(p.slice(0, slash)), tool: globToRegExp(toolGlob), wholeBackend: /^\*+$/.test(toolGlob),
+    gatewayTool: p.slice(0, slash) === GATEWAY_PREFIX && !toolGlob.includes('*'),
+  };
 }
 
 function compileList(list: unknown, where: string): Matcher[] {
@@ -229,6 +242,7 @@ const ALLOW_ALL_RULE: CompiledRule = { name: 'default(implicit)', allow: [compil
 export const NO_POLICY: CompiledPolicy = Object.freeze({
   configured: false,
   decide: (): AuthzDecision => ({ allowed: true, rule: 'none', reason: 'no tool policy configured' }),
+  explicitlyAllows: () => false,
   decideBackend: (): AuthzDecision => ({ allowed: true, rule: 'none', reason: 'no tool policy configured' }),
   trifecta: DEFAULT_TRIFECTA,
   classifyTool: (_b: string, _t: string, annotations?: { readOnlyHint?: unknown } | null) => classifyByHint(annotations),
@@ -238,6 +252,7 @@ export const NO_POLICY: CompiledPolicy = Object.freeze({
 const denyAllPolicy = (why: string): CompiledPolicy => ({
   configured: true,
   decide: () => ({ allowed: false, rule: 'invalid-policy', reason: `tool policy is invalid: ${why}` }),
+  explicitlyAllows: () => false,
   decideBackend: () => ({ allowed: false, rule: 'invalid-policy', reason: `tool policy is invalid: ${why}` }),
   trifecta: DEFAULT_TRIFECTA,
   classifyTool: () => ({ toolClass: 'write', source: 'invalid-policy' }),
@@ -253,13 +268,14 @@ export function compilePolicy(raw: unknown): CompiledPolicy {
   }
   const file = raw as ToolPolicyFile;
 
-  const roles: Record<string, CompiledRule> = {};
+  // No prototype: a user or role called "constructor" or "__proto__" is an ordinary name.
+  const roles: Record<string, CompiledRule> = Object.create(null);
   if (file.roles !== undefined) {
     if (typeof file.roles !== 'object' || file.roles === null || Array.isArray(file.roles)) throw new Error('roles: must be an object');
     for (const [name, rule] of Object.entries(file.roles)) roles[name] = compileRule(`roles.${name}`, rule, roles, false);
   }
 
-  const users: Record<string, CompiledRule> = {};
+  const users: Record<string, CompiledRule> = Object.create(null);
   if (file.users !== undefined) {
     if (typeof file.users !== 'object' || file.users === null || Array.isArray(file.users)) throw new Error('users: must be an object');
     for (const [name, rule] of Object.entries(file.users)) users[name] = compileRule(`users.${name}`, rule, roles, true);
@@ -307,6 +323,11 @@ export function compilePolicy(raw: unknown): CompiledPolicy {
       if (matchesAny(rule.deny, backend, tool)) return { allowed: false, rule: rule.name, reason: 'matched deny' };
       if (matchesAny(rule.allow, backend, tool)) return { allowed: true, rule: rule.name, reason: 'matched allow' };
       return { allowed: false, rule: rule.name, reason: 'not in allow list' };
+    },
+    explicitlyAllows({ identity, backend, tool }: AuthzRequest): boolean {
+      const rule = ruleFor(identity);
+      if (!rule || matchesAny(rule.deny, backend, tool)) return false;
+      return matchesAny(rule.allow.filter(m => m.gatewayTool), backend, tool);
     },
     decideBackend({ identity, backend }: BackendAuthzRequest): AuthzDecision {
       const rule = ruleFor(identity);

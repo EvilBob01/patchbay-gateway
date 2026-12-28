@@ -15,6 +15,10 @@ inspector
 MCP-protocol.txt
 tools/**
 config/mcp_server.json
+# Left by a crash during a save; the first holds secrets.
+config/mcp_server.json.tmp-*
+config/ssh_rules.json
+config/ssh_rules.json.tmp-*
 config/tool_config.json
 # Per-gateway curated allowlist + end-user connector requests (runtime state)
 config/catalog.json

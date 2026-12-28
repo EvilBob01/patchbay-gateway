@@ -1,8 +1,12 @@
 // Append-only tools/call audit trail (plus `event: 'rate-limit'` lines for
 // throttled requests, see recordRateLimit, `event: 'tool-pin'` lines for
 // rug-pull protection, see recordToolPinEvent, `event: 'backend'` lines for
-// backend crash recovery, see recordBackendEvent, and one line per resources/*
-// and prompts/* request, see recordAccess).
+// backend crash recovery, see recordBackendEvent, `event: 'ssh-rules'` lines
+// for ssh_rules.json changes, see recordSshRulesChange, `event: 'admin-lock'`
+// lines for admin lock changes, see recordLockChange,
+// `event: 'ssh-rules-refused'` lines for rule changes refused to an AI caller,
+// see recordSshRulesRefused, and one line per resources/* and prompts/*
+// request, see recordAccess).
 //
 // Deliberately NOT part of logger.ts. That is a 65-line console wrapper whose
 // output goes to the journal and is shaped for humans reading a tail; this has
@@ -30,7 +34,7 @@ import type { PinEvent } from './toolPins.js';
 import type { BackendTransition } from './backendHealth.js';
 import { maskSecretsInText } from './configSecrets.js';
 
-const AUDIT_DIR = pathDefault('MCP_AUDIT_DIR', '/var/log/patchbay-gateway/audit', '/var/log/mcp-gateway-audit');
+export const AUDIT_DIR = pathDefault('MCP_AUDIT_DIR', '/var/log/patchbay-gateway/audit', '/var/log/mcp-gateway-audit');
 const ENABLED = process.env.MCP_AUDIT_DISABLE !== 'true';
 // Off by default; see the note above before turning this on.
 const LOG_ARGUMENTS = process.env.MCP_AUDIT_LOG_ARGUMENTS === 'true';
@@ -375,6 +379,76 @@ export function recordTrifectaReset(e: { admin: string; key: string; axes: strin
     admin: e.admin,
     key: e.key,
     axes: e.axes,
+  }) + '\n');
+}
+
+/**
+ * Record a change to config/ssh_rules.json (sshRules.ts): a save by an admin or
+ * an AI caller, or a change found on disk (`via: 'file'`, actor null). `changes`
+ * is diffRules' list; `error` says why a file found on disk was not taken
+ * (invalid, deleted, or unreadable: `revision` is 'unknown' then).
+ */
+export function recordSshRulesChange(e: {
+  via: 'admin' | 'ai' | 'file';
+  actor: string | null;
+  changes: string[];
+  revision: string;
+  error?: string;
+}): void {
+  if (!ENABLED) return;
+  appendLine(JSON.stringify({
+    ts: new Date().toISOString(),
+    event: 'ssh-rules',
+    via: e.via,
+    actor: e.actor,
+    changes: e.changes,
+    revision: e.revision,
+    ...(e.error ? { error: e.error } : {}),
+  }) + '\n');
+}
+
+/**
+ * Record a rule change refused to an AI caller (the patchbay/ssh_rules_set
+ * tool, sshRulesTools.ts), beside the call's own tools/call line. `detail` is a
+ * short reason, not always the caller's message; it never repeats long input.
+ */
+export function recordSshRulesRefused(e: {
+  identity: CallerIdentity;
+  reason: 'locked' | 'not-granted' | 'invalid';
+  detail: string;
+}): void {
+  if (!ENABLED) return;
+  appendLine(JSON.stringify({
+    ts: new Date().toISOString(),
+    event: 'ssh-rules-refused',
+    user: e.identity.username,
+    identityKind: e.identity.kind,
+    reason: e.reason,
+    detail: e.detail,
+  }) + '\n');
+}
+
+/**
+ * Record a change to an admin lock (adminLocks.ts): an admin locking or
+ * unlocking it, or, with admin null, the relock timer running out (`reason:
+ * 'timer'`) or a gateway start, which always begins locked (`reason: 'start'`).
+ */
+export function recordLockChange(e: {
+  admin: string | null;
+  lock: 'aiRuleEdits';
+  locked: boolean;
+  relockAt: string | null;
+  reason?: 'timer' | 'start';
+}): void {
+  if (!ENABLED) return;
+  appendLine(JSON.stringify({
+    ts: new Date().toISOString(),
+    event: 'admin-lock',
+    admin: e.admin,
+    lock: e.lock,
+    locked: e.locked,
+    relockAt: e.relockAt,
+    ...(e.reason ? { reason: e.reason } : {}),
   }) + '\n');
 }
 

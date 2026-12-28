@@ -1,0 +1,83 @@
+{
+  "name": "ssh-mcp",
+  "license": "MIT",
+  "version": "2.35.0",
+  "description": "MCP server exposing policy-gated, audited SSH access for Linux and Windows hosts via the Model Context Protocol.",
+  "mcpName": "io.github.tufantunc/ssh-mcp",
+  "type": "module",
+  "bin": {
+    "ssh-mcp": "build/index.js"
+  },
+  "scripts": {
+    "prepare": "npm run build",
+    "build": "tsc && shx chmod +x build/*.js",
+    "build:coverage": "tsc --sourceMap && shx chmod +x build/*.js",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
+    "inspect": "npx @modelcontextprotocol/inspector node build/index.js",
+    "changeset": "changeset",
+    "version": "changeset version && node scripts/sync-server-json.mjs && node scripts/sync-lockfile-version.mjs",
+    "test": "cross-env SSH_MCP_DISABLE_MAIN=1 vitest --run",
+    "test:unit": "cross-env SSH_MCP_DISABLE_MAIN=1 vitest --run test/unit/ test/property/",
+    "test:integration": "cross-env SSH_MCP_DISABLE_MAIN=1 vitest --run test/integration/",
+    "test:watch": "cross-env SSH_MCP_DISABLE_MAIN=1 vitest",
+    "coverage": "cross-env SSH_MCP_DISABLE_MAIN=1 vitest --run --coverage",
+    "coverage:unit": "cross-env SSH_MCP_DISABLE_MAIN=1 vitest --run --coverage test/unit/ test/property/",
+    "test:e2e": "npm run build && cross-env SSH_MCP_DISABLE_MAIN=1 vitest --run test/e2e/"
+  },
+  "files": [
+    "build"
+  ],
+  "dependencies": {
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "@opentelemetry/api": "^1.9.1",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.301.2",
+    "@opentelemetry/resources": "^3.0.0",
+    "@opentelemetry/sdk-node": "^0.301.2",
+    "@opentelemetry/semantic-conventions": "^1.43.0",
+    "smol-toml": "^1.7.1",
+    "ssh2": "^1.17.0",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@changesets/changelog-github": "^1.0.0",
+    "@changesets/cli": "^3.0.1",
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@types/node": "^26.2.0",
+    "@types/ssh2": "^1.15.5",
+    "@vitest/coverage-v8": "^5.0.2",
+    "ast-v8-to-istanbul": "^1.0.7",
+    "cross-env": "^10.1.0",
+    "fast-check": "^4.9.0",
+    "shx": "^0.4.0",
+    "typescript": "^5.9.2",
+    "vitest": "^5.0.5"
+  },
+  "homepage": "https://github.com/tufantunc/ssh-mcp#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tufantunc/ssh-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/tufantunc/ssh-mcp/issues"
+  },
+  "keywords": [
+    "ssh",
+    "mcp",
+    "model-context-protocol",
+    "server",
+    "windows",
+    "linux",
+    "automation",
+    "remote",
+    "cli",
+    "typescript"
+  ],
+  "author": "tufantunc",
+  "engines": {
+    "node": ">=20.6.0"
+  },
+  "optionalDependencies": {
+    "@napi-rs/keyring": "^2.1.1"
+  }
+}

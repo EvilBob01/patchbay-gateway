@@ -81,6 +81,7 @@ const SSH_MCP_TOOLS: Record<string, Classification> = {
   'close-session':       P(true, false, false),
   'signal-process':      P(true, false, false),
   'run-command':         P(true, false, true),
+  'destructive-command': P(true, false, true), // since 2.28
   'privileged-command':  P(true, false, true),
   'open-session':        P(true, false, true),
   'sftp-upload':         P(true, false, true),

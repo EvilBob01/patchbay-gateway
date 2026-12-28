@@ -24,6 +24,7 @@ const navTerminalButton = document.getElementById('nav-terminal');
 const navHelpButton = document.getElementById('nav-help');
 const navRequestsButton = document.getElementById('nav-requests');
 const navReviewButton = document.getElementById('nav-review');
+const navSshRulesButton = document.getElementById('nav-sshrules');
 const navCatalogButton = document.getElementById('nav-catalog');
 const logoutButton = document.getElementById('logout-button');
 const serversSection = document.getElementById('servers-section');
@@ -44,7 +45,80 @@ const parseConfigError = document.getElementById('parse-config-error');
 
 
 // --- Admin SSE Connection & Handlers (Common) ---
+let adminSseRetry = null;     // the timer of the next attempt after a break
+let adminSseRetryMs = 0;      // how long the last wait was; 0: none since a connection that held
+let adminSseEnded = false;    // the session has ended: no more attempts until the page is used again
+let adminSseMissed = false;   // there was a break, and nothing has been read again since
+let adminSseSilence = null;   // runs out when nothing at all arrives
+let adminSseStable = null;    // runs out when the connection has held
+// The gateway sends keep_alive every 25 s: two are missing by then. A connection
+// can die without the browser noticing (a laptop that slept, a dropped NAT entry).
+const ADMIN_SSE_SILENCE_MS = 60_000;
+const ADMIN_SSE_STABLE_MS = 30_000;
+
+/** After a break nothing said meanwhile arrived: read again what the page shows live. */
+async function resyncAfterBreak() {
+    window.loadBackendStatus?.();
+    window.loadToolPins?.();
+    try {
+        const { response } = await window.adminRequest('/admin/ssh-rules');
+        const revision = response.headers.get('X-Config-Revision');
+        if (!response.ok) return;
+        // 'none' says nothing: the last good copy may differ or not, so the tab compares the rules themselves.
+        if (revision === 'none') window.SshRules?.recheck();
+        else if (revision !== window.SshRules?.revision) window.SshRules?.onRulesChanged(revision);
+    } catch { /* the next event or opening the tab reads it */ }
+}
+
+/** Close the connection, if any; what is shown live is not certain from now on. */
+function closeAdminSSE() {
+    for (const timer of [adminSseRetry, adminSseSilence, adminSseStable]) clearTimeout(timer);
+    if (adminEventSource) adminEventSource.close();
+    adminEventSource = null;
+    window.adminEventSource = null;
+    adminSseRetry = null;
+    adminSseEnded = false;
+    window.setLocksLive?.(false);
+}
+
+function stopAdminSSE() {
+    closeAdminSSE();
+    adminSseRetryMs = 0;
+    adminSseMissed = false;
+}
+
+/** The connection broke, or is silent for too long: open a new one after a wait that grows. */
+function retryAdminSSE() {
+    closeAdminSSE();
+    adminSseMissed = true;
+    adminSseRetryMs = Math.min(adminSseRetryMs * 2 || 2000, 60_000);
+    const retry = adminSseRetry = setTimeout(connectAdminSSE, adminSseRetryMs);
+    // An EventSource doesn't say why it failed. When the session has ended (every gateway
+    // restart does that) asking again is no use; what is typed on the page stays.
+    window.adminRequest?.('/admin/locks').then(({ response }) => {
+        if (response.status !== 401 || adminSseRetry !== retry || adminEventSource) return;
+        clearTimeout(retry);
+        adminSseEnded = true;
+        window.updateLocksBadge?.(null);
+    }).catch(() => { /* not reachable: the next attempt */ });
+}
+
+// Back on the page: the admin may have signed in again in another tab.
+window.addEventListener('focus', () => {
+    if (adminSseEnded) { adminSseEnded = false; connectAdminSSE(); }
+});
+
+/** Something arrived (or a connection was just asked for): wait for the next sign of life. */
+function adminSseAlive() {
+    clearTimeout(adminSseSilence);
+    adminSseSilence = setTimeout(() => {
+        console.error(`Admin SSE: nothing arrived for ${ADMIN_SSE_SILENCE_MS / 1000} s; connecting again.`);
+        retryAdminSSE();
+    }, ADMIN_SSE_SILENCE_MS);
+}
+
 function connectAdminSSE() {
+    clearTimeout(adminSseRetry);
     if (window.adminEventSource && window.adminEventSource.readyState !== EventSource.CLOSED) { 
         console.log("Admin SSE connection already open or connecting.");
         return;
@@ -52,33 +126,54 @@ function connectAdminSSE() {
     console.log("Attempting to connect Admin SSE...");
     adminEventSource = new EventSource('/admin/sse/updates'); 
     window.adminEventSource = adminEventSource; 
+    adminSseAlive();
+    /** Every event is a sign of life, whatever it says. */
+    const on = (name, handler) => adminEventSource.addEventListener(name, (ev) => { adminSseAlive(); handler(ev); });
 
     adminEventSource.onopen = function() { console.log("Admin SSE connection opened successfully."); };
     adminEventSource.onerror = function(err) {
         console.error("Admin SSE error:", err);
-        if (adminEventSource) adminEventSource.close();
-        adminEventSource = null;
-        window.adminEventSource = null; 
+        retryAdminSSE();
         console.log("Admin SSE connection closed due to error.");
     };
-    adminEventSource.addEventListener('tool_pins_changed', (ev) => {
+    on('tool_pins_changed', (ev) => {
         try { window.updateToolPinsBadge?.(JSON.parse(ev.data).pending); } catch { /* ignore */ }
         if (document.getElementById('review-section')?.style.display !== 'none') window.loadToolPins?.();
     });
-    adminEventSource.addEventListener('backend_state', () => { window.loadBackendStatus?.(); });
-    adminEventSource.addEventListener('connected', function(event) {
+    on('backend_state', () => { window.loadBackendStatus?.(); });
+    // Admin lock badge in the header (locks.js); unreadable data shows Unknown.
+    on('locks_changed', (ev) => {
+        let data = null;
+        try { data = JSON.parse(ev.data); } catch { /* shown as Unknown */ }
+        window.updateLocksBadge?.(data);
+    });
+    on('ssh_rules_changed', (ev) => {
+        let revision = null;
+        try { revision = JSON.parse(ev.data).revision; } catch { /* unknown: read again */ }
+        window.SshRules?.onRulesChanged(revision);
+    });
+    on('ssh_rule_blocked', (ev) => {
+        try { window.SshRulesMap?.onRuleBlocked(JSON.parse(ev.data)); } catch { /* only the 3D map shows it */ }
+    });
+    on('connected', function(event) {
         try {
             const data = JSON.parse(event.data);
             console.log("Admin SSE connected message:", data.message);
         } catch (e) {
             console.error("Error parsing 'connected' event data:", e, event.data);
         }
+        // Not at once: a proxy that lets it connect and then cuts it would be asked every 2 s.
+        clearTimeout(adminSseStable);
+        adminSseStable = setTimeout(() => { adminSseRetryMs = 0; }, ADMIN_SSE_STABLE_MS);
+        window.setLocksLive?.(true); // reads the lock again
+        if (adminSseMissed) { adminSseMissed = false; resyncAfterBreak(); }
     });
-    adminEventSource.addEventListener('install_info', handleInstallUpdate);
-    adminEventSource.addEventListener('install_stdout', handleInstallUpdate);
-    adminEventSource.addEventListener('install_stderr', handleInstallUpdate);
-    adminEventSource.addEventListener('install_error', handleInstallError);
-    adminEventSource.addEventListener('install_complete', handleInstallComplete);
+    on('keep_alive', () => {});
+    on('install_info', handleInstallUpdate);
+    on('install_stdout', handleInstallUpdate);
+    on('install_stderr', handleInstallUpdate);
+    on('install_error', handleInstallError);
+    on('install_complete', handleInstallComplete);
     console.log("Admin SSE event listeners added.");
 }
 
@@ -146,7 +241,6 @@ async function triggerReload(statusElement) {
              if (toolsSection && toolsSection.style.display === 'block' && typeof loadToolData === 'function') {
                 toolDataLoaded = false; loadToolData();
             }
-            window.isServerConfigDirty = false; 
         } else {
              statusElement.textContent = `Save successful, but failed to reload: ${reloadResult.error || reloadResponse.statusText}`;
              statusElement.style.color = 'red';
@@ -304,10 +398,14 @@ const handleLoginSuccess = async () => {
     } else { console.error("initializeDeployKeySection function not found on window."); }
     // Pending tool reviews (tool-pins.js): show the count on the Review tab from the start.
     window.loadToolPins?.();
+    // The "AI rule edits" lock badge in the header (locks.js).
+    window.loadLocksBadge?.();
 };
 
 const handleLogoutSuccess = () => {
     if (logoutButton) logoutButton.style.display = 'none'; 
+    window.SshRules?.reset(); // the lock badge too
+    window.showServerNote?.('');
     loginSection.style.display = 'block';
     mainNav.style.display = 'none';
     document.querySelectorAll('.admin-section').forEach(section => { section.style.display = 'none'; });
@@ -315,10 +413,8 @@ const handleLogoutSuccess = () => {
     const toolList = document.getElementById('tool-list'); if (toolList) toolList.innerHTML = '';
     currentServerConfig = {}; currentToolConfig = { tools: {} }; discoveredTools = []; toolDataLoaded = false;
     loginError.textContent = '';
-    if (adminEventSource) { 
-        adminEventSource.close(); 
-        adminEventSource = null; 
-        window.adminEventSource = null; 
+    if (adminEventSource || adminSseRetry || adminSseEnded) {
+        stopAdminSSE();
         console.log("Admin SSE closed on logout."); 
     }
     window.isServerConfigDirty = false; 
@@ -484,6 +580,15 @@ document.addEventListener('DOMContentLoaded', () => {
             if (typeof window.loadToolPins === 'function') window.loadToolPins();
         });
     }
+    const openSshRulesTab = () => {
+        showSection('sshrules-section');
+        window.SshRules?.open();
+    };
+    if (navSshRulesButton) navSshRulesButton.addEventListener('click', openSshRulesTab);
+    document.getElementById('ai-lock-badge')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        openSshRulesTab();
+    });
     if (navRequestsButton) {
         navRequestsButton.addEventListener('click', () => {
             showSection('requests-section');
@@ -531,9 +636,10 @@ document.addEventListener('DOMContentLoaded', () => {
                  console.error("renderServerEntry or addInstallButtonListeners not found."); return;
              }
              const newKey = `new_stdio_server_${Date.now()}`;
+             const bundled = window.bundledSshMcp?.();
              const newServerConf = {
                  type: "stdio", // Specify type
-                 name: "New Stdio Server", active: true, command: "npx", args: ["-y", "ssh-mcp@2.19.0", "--", "--host=CHANGEME", "--port=22", "--user=CHANGEME", `--key=${window.gatewaySshKeyPath || "CHANGEME"}`, "--maxChars=none", "--timeout=600000", "--group=staging", "--disableApproval"], env: {},
+                 name: "New Stdio Server", active: true, command: bundled ? "node" : "npx", args: [...(bundled ? [bundled.entry] : ["-y", "ssh-mcp@2.19.0", "--"]), "--host=CHANGEME", "--port=22", "--user=CHANGEME", `--key=${window.gatewaySshKeyPath || "CHANGEME"}`, "--maxChars=none", "--timeout=600000", "--group=staging", "--disableApproval"], env: {},
                  installDirectory: `${window.effectiveToolsFolder || 'tools'}/${newKey}`
              };
              window.renderServerEntry(newKey, newServerConf, true);

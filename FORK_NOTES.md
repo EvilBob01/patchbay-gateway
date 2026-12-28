@@ -25,6 +25,16 @@ forks we borrowed from are in NOTICE.
   can reach OpenSSH 5.3 / CentOS 6 era hosts. This one patches a *dependency*,
   not this repo, so it must be re-run after any `ssh-mcp` version bump or npx
   cache rebuild -- see LEGACY_SSH_HOSTS.md.
+- Bundled ssh-mcp (`backends/ssh-mcp`): a vendored copy of upstream 2.35.0 with
+  Patchbay's changes, built with the gateway. What was changed, why and what the checks
+  miss is in its UPSTREAM.md. The patch script above is not needed for it
+  (`--legacy-algorithms` instead).
+- SSH rules (`src/sshRules.ts`, `src/sshRulesTools.ts`): `config/ssh_rules.json` says
+  which commands the bundled ssh-mcp refuses, in three layers (default list, group,
+  host). ssh-mcp reads the file itself; the gateway validates it with ssh-mcp's own
+  module, so both always agree. See docs/ssh-rules.md.
+- 3D map of the rules (`public/ssh-rules-3d.js`): Three.js 0.187.0 is in
+  `public/vendor/three`, loaded only when the map is switched on.
 - Per-tool authorization (`src/policy.ts`): `config/tool_policy.json` says which
   identity may see and call which tools, as `"<backend>/<tool>"` globs keyed by
   `users.<name>`, `static`, `default` and named `roles`; deny beats allow.
