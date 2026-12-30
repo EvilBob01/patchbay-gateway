@@ -770,3 +770,45 @@ test('selfHostArg finds this gateway among the profiles of a --config file', asy
   assert.equal(selfHostArg(['--config=/nonexistent/ssh.toml']), null);
   assert.equal(selfHostArg(['--config']), null);
 });
+
+// --- POST /admin/ssh-settings: "ssh" in tool_policy.json ---------------------
+
+const policyPath = () => path.join(gw.dir, 'config', 'tool_policy.json');
+
+test('ssh-settings: without a policy file, a save makes one holding only "ssh"', async () => {
+  if (existsSync(policyPath())) unlinkSync(policyPath());
+  const r = await gw.request('POST', '/admin/ssh-settings', { multiLineCommands: true });
+  assert.equal(r.status, 200, r.text);
+  assert.ok(r.headers.get('x-config-revision'));
+  assert.deepEqual(JSON.parse(readFileSync(policyPath(), 'utf8')), { ssh: { multiLineCommands: true } });
+  const g = await gw.request('GET', '/admin/ssh-settings');
+  assert.equal(g.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(g.json, { multiLineCommands: true });
+});
+
+test('ssh-settings: a save keeps every other key and its order', async () => {
+  const before = { default: { allow: ['*'] }, ssh: { multiLineCommands: true }, users: { bot: { deny: ['x/*'] } }, trifecta: { mode: 'off' } };
+  writeFileSync(policyPath(), JSON.stringify(before, null, 2));
+  await sleep(30);
+  const r = await gw.request('POST', '/admin/ssh-settings', { multiLineCommands: false });
+  assert.equal(r.status, 200, r.text);
+  const after = JSON.parse(readFileSync(policyPath(), 'utf8'));
+  assert.deepEqual(Object.keys(after), Object.keys(before));
+  assert.deepEqual(after, { ...before, ssh: { multiLineCommands: false } });
+  assert.deepEqual((await gw.request('GET', '/admin/ssh-settings')).json, { multiLineCommands: false });
+});
+
+test('ssh-settings: anything but true or false is refused, and nothing is written', async () => {
+  const text = readFileSync(policyPath(), 'utf8');
+  for (const body of [{ multiLineCommands: 'true' }, { multiLineCommands: 1 }, {}, { multiLineCommands: null }]) {
+    const r = await gw.request('POST', '/admin/ssh-settings', body);
+    assert.equal(r.status, 400, JSON.stringify(body));
+    assert.match(r.json.error, /"multiLineCommands" must be true or false/);
+  }
+  assert.equal(readFileSync(policyPath(), 'utf8'), text);
+});
+
+test('ssh-settings: admins only', async () => {
+  const r = await fetch(`${gw.base}/admin/ssh-settings`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Api-Key': USER_TOKEN }, body: '{"multiLineCommands":true}' });
+  assert.ok(r.status === 401 || r.status === 403, String(r.status));
+});

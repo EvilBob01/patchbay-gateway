@@ -110,6 +110,8 @@ const EXPECTED_RISES: Record<string, string> = {
   "echo 'sudo id' | (sh)": 'destructive',
   // vim runs `+CMD`, and what follows a `|` in `+/PATTERN` is taken for a command.
   "vim +/'foo|bar' file": 'destructive',
+  // Patchbay: a here-document an interpreter reads is its program, as `python3 <<< TEXT` is.
+  "python3 - <<'PY'\nprint(1)\nPY": 'destructive',
 };
 
 /**

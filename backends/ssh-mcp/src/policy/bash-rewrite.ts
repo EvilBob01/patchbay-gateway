@@ -397,7 +397,16 @@ function rewriteLine(
 /** Where a word can start, and so a comment. */
 const WORD_START = ' \t\n;&|()<>';
 
-interface Heredoc { delimiter: string; stripTabs: boolean }
+interface Heredoc { delimiter: string; stripTabs: boolean; quoted?: boolean }
+
+/**
+ * Patchbay: a here-document's body as the shell that reads the line hands it on when its
+ * delimiter is unquoted: `\\`, `\$` and `` \` `` lose their backslash and a backslash at a
+ * line's end joins it to the next. A shell that reads the body reads this text, not the one written.
+ */
+function expandedHeredocBody(body: string): string {
+  return body.replace(/\\([\\$`\n])/g, (_whole, ch: string) => (ch === '\n' ? '' : ch));
+}
 
 /** The body of a here-document that starts at `from`, and where the line that ends it starts and ends, or null when none does. */
 function heredocBody(command: string, from: number, { delimiter, stripTabs }: Heredoc): { body: string; last: number; end: number } | null {
@@ -428,8 +437,10 @@ const FILES_ITS_INPUT = new RegExp(String.raw`^[ \t]*(?:sudo[ \t]+)?(?:cat[ \t]*
  */
 function withoutData(
   command: string, runsInput: (line: string) => boolean, { quoteInBrace, budget }: Quoting,
-): { text: string; run: string[]; data: string[]; unfiled: string } | 'over' {
+  readsProgram?: (line: string) => string | null,
+): { text: string; run: string[]; data: string[]; unfiled: string; programs: Program[] } | 'over' {
   const run: string[] = [];
+  const programs: Program[] = [];
   const data: string[] = [];
   const filed: Edit[] = [];
   // Whether each `(` still open began an array, whose `)` ends no word.
@@ -452,6 +463,7 @@ function withoutData(
     if (ch === '\n') {
       const line = heredocs.length > 0 ? command.slice(lineStart, i) : '';
       const runs = line !== '' && runsInput(line);
+      const reader = line !== '' && !runs && readsProgram !== undefined ? readsProgram(line) : null;
       const files = FILES_ITS_INPUT.test(line);
       for (const heredoc of heredocs) {
         const read = heredocBody(command, i + 1, heredoc);
@@ -461,7 +473,17 @@ function withoutData(
         }
         // What a body substitutes runs, unless its delimiter is quoted.
         if (files && (/["'\\]/.test(line) || !/[`$]/.test(read.body))) filed.push({ start: i + 1, end: read.last, text: '' });
-        else if (read.body !== '') (runs ? run : data).push(read.body);
+        else if (read.body !== '' && reader !== null) {
+          // Patchbay: an interpreter's program, read as a here-string to it is.
+          programs.push({ body: read.body, reader });
+        } else if (read.body !== '') {
+          (runs ? run : data).push(read.body);
+          // Patchbay: and as the shell that reads the line hands it on.
+          if (runs && !heredoc.quoted && read.body.includes('\\')) {
+            const expanded = expandedHeredocBody(read.body);
+            if (expanded !== read.body && expanded !== '') run.push(expanded);
+          }
+        }
         // The line that ends it stays, or what follows would be read as its body.
         out += command.slice(from, i + 1);
         from = read.last;
@@ -488,7 +510,7 @@ function withoutData(
       while (command[i] === ' ' || command[i] === '\t') i++;
       const end = wordEnd(command, i, { quoteInBrace, budget });
       if (end === 'over') return 'over';
-      heredocs.push({ delimiter: dequote(command.slice(i, end)), stripTabs: redirection === '<<-' });
+      heredocs.push({ delimiter: dequote(command.slice(i, end)), stripTabs: redirection === '<<-', quoted: /["'\\]/.test(command.slice(i, end)) });
       i = end;
       continue;
     }
@@ -500,8 +522,11 @@ function withoutData(
     if (ch !== '\\' || next !== '\n') atWord = WORD_START.includes(ch) && past <= i && !endsArray;
     i = past > i ? past : i + 1;
   }
-  return { text: out + command.slice(from), run, data, unfiled: applyEdits(command, filed) };
+  return { text: out + command.slice(from), run, data, unfiled: applyEdits(command, filed), programs };
 }
+
+/** Patchbay: a here-document an interpreter reads as its program, and that interpreter. */
+interface Program { body: string; reader: string }
 
 /** Whether a `'` may stand in a `${…}` inside double quotes, where bash's posix mode reads it as a character. */
 function quoteMayBeInBrace(command: string): boolean {
@@ -521,6 +546,11 @@ export interface CommandFacts {
   mayWrite(words: string[]): boolean;
   /** Whether a line may hand its input to a shell. */
   runsInput(line: string): boolean;
+  /**
+   * Patchbay: the interpreter (not a shell) on a line that reads its program from
+   * standard input, or null. Its here-document is that program.
+   */
+  readsProgram?(line: string): string | null;
 }
 
 /** The texts a shell may make of a command, each different from it. */
@@ -545,6 +575,19 @@ export interface Rewrites {
 }
 
 /**
+ * Patchbay: the here-documents of a rewrite's `run` that a shell on their line reads as
+ * its program. The caller reads each as a command sent on its own is read. Kept beside
+ * the result rather than in it, so the result keeps upstream's shape.
+ */
+export const shellInputOf = new WeakMap<Rewrites, string[]>();
+
+/**
+ * Patchbay: for a rewrite whose line hands a here-document to an interpreter as its
+ * program, `<interpreter> <<< 'PROGRAM'`: the same program as a here-string, read the way that is.
+ */
+export const programInputOf = new WeakMap<Rewrites, string[]>();
+
+/**
  * The texts bash or zsh makes of `command`, each only where it differs from it: the line
  * with its quoting decoded and its braces expanded, and the command without its comments
  * and here-documents. `'over'` when that does not fit in `budget`.
@@ -561,13 +604,17 @@ export function rewriteAsBash(command: string, facts: CommandFacts, budget: Expa
   const writes = new Set<string>();
   const data = new Set<string>();
   const read: Pick<Rewrites, 'unfiled' | 'bare'> = {};
+  const shellInput = new Set<string>();
+  const programInput = new Set<string>();
   const shells: AnsiShell[] = holdsAfter(command, "$'", '\\') ? ['bash', 'zsh'] : ['bash'];
   const holdsData = command.includes('#') || holdsAfter(command, '<<', '\n');
   for (const quoteInBrace of quoteMayBeInBrace(command) ? [true, false] : [true]) {
     if (holdsData) {
-      const bare = withoutData(command, facts.runsInput, { quoteInBrace, budget });
+      const bare = withoutData(command, facts.runsInput, { quoteInBrace, budget }, facts.readsProgram?.bind(facts));
       if (bare === 'over') return 'over';
+      for (const { body, reader } of bare.programs) programInput.add(`${reader} <<< '${body.replace(/'/g, `'\\''`)}'`);
       for (const text of [bare.text, ...bare.run]) run.add(text);
+      for (const text of bare.run) shellInput.add(text);
       for (const text of bare.data) data.add(text);
       if (bare.unfiled !== command) read.unfiled = bare.unfiled;
       if (bare.text !== command && command.includes('\n')) {
@@ -583,5 +630,9 @@ export function rewriteAsBash(command: string, facts: CommandFacts, budget: Expa
     }
   }
   run.delete(command);
-  return { run: [...run], writes: [...writes].filter((text) => text !== command && !run.has(text)), data: [...data], ...read };
+  shellInput.delete(command);
+  const made: Rewrites = { run: [...run], writes: [...writes].filter((text) => text !== command && !run.has(text)), data: [...data], ...read };
+  if (shellInput.size > 0) shellInputOf.set(made, [...shellInput]);
+  if (programInput.size > 0) programInputOf.set(made, [...programInput]);
+  return made;
 }

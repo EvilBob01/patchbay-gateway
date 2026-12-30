@@ -15,6 +15,7 @@ import {
 import { syntheticSuccess, textResult } from './results.js';
 import type { ToolDeps, Pipeline } from './pipeline.js';
 import { gatedTool } from './gated-tool.js';
+import { GATEWAY_FILE_TOOL_TEXT } from '../patchbay/transfer-root.js';
 
 /**
  * Upper bound on `maxEntries`, independent of what the caller asks for.
@@ -268,13 +269,23 @@ export function registerTransferTools(
     },
   );
 
+  // Patchbay: under a gateway without a transfer folder (a Windows gateway) the
+  // two file tools are not offered at all (src/patchbay/transfer-root.ts).
+  const offerFileTools = !(ctx.fixedByGateway && ctx.transferRoot === undefined);
+  // Patchbay: under the gateway, localPath is a file name in the caller's own folder.
+  const fileText = (tool: keyof typeof GATEWAY_FILE_TOOL_TEXT, upstream: { description: string; localPath: string }) =>
+    ctx.fixedByGateway ? GATEWAY_FILE_TOOL_TEXT[tool] : upstream;
+  const uploadText = fileText('sftp-upload-file', { description: D['sftp-upload-file'], localPath: 'Local file to upload, inside defaults.transferRoot' });
+  const downloadText = fileText('sftp-download-file', { description: D['sftp-download-file'], localPath: 'Local destination, inside defaults.transferRoot' });
+
   // ─── sftp-upload-file ──────────────────────────────────────────────────
+  if (offerFileTools) {
   gatedTool(server,
     'sftp-upload-file',
     {
-      description: D['sftp-upload-file'],
+      description: uploadText.description,
       inputSchema: {
-        localPath: z.string().describe('Local file to upload, inside defaults.transferRoot'),
+        localPath: z.string().describe(uploadText.localPath),
         remotePath: z.string().describe('Remote destination path. No leading or trailing whitespace, and no control, bidirectional or zero-width characters.'),
         overwrite: z.boolean().optional().describe('Replace an existing remote file (default false)'),
         // The range is deliberately NOT declared here, only in `checkMode`. The SDK
@@ -348,15 +359,17 @@ export function registerTransferTools(
       );
     },
   );
+  }
 
   // ─── sftp-download-file ────────────────────────────────────────────────
+  if (offerFileTools) {
   gatedTool(server,
     'sftp-download-file',
     {
-      description: D['sftp-download-file'],
+      description: downloadText.description,
       inputSchema: {
         remotePath: z.string().describe('Remote file to download. No leading or trailing whitespace, and no control, bidirectional or zero-width characters.'),
-        localPath: z.string().describe('Local destination, inside defaults.transferRoot'),
+        localPath: z.string().describe(downloadText.localPath),
         overwrite: z.boolean().optional().describe('Replace an existing local file (default false)'),
         profile: z.string().optional().describe('Profile name'),
       },
@@ -410,4 +423,5 @@ export function registerTransferTools(
       );
     },
   );
+  }
 }

@@ -34,6 +34,10 @@
 //   --prompts  serve prompts greet-<backend> (with an argument) and
 //            shared-prompt; prompts/get echoes the backend, name and arguments
 //   --templates  serve two resource templates, one per page
+//   --transfer  two more tools, sftp-upload-file and sftp-download-file
+//   --record=<file>  append each call's arguments to <file>, one JSON line each
+//   --echo-meta  every echoed call also returns the _meta it received
+//            (without progressToken) as `meta`
 // Always: a call whose `command` argument starts with "fail:" returns a result
 // flagged isError whose text is the rest of the command (audit errorText tests).
 // Always: "throw:<text>" answers with a JSON-RPC error whose message is <text>
@@ -72,12 +76,16 @@ const tools = [
   ...(progress ? [{ name: 'long-task', description: 'A task that reports progress.', inputSchema: { type: 'object', properties: {} } }] : []),
   ...(crashable ? [{ name: 'crash', description: 'Exit the backend process mid-call.', inputSchema: { type: 'object', properties: {} } }] : []),
   ...(clash ? [{ name: 'activate', description: 'A real tool that happens to be called activate.', inputSchema: { type: 'object', properties: {} } }] : []),
+  ...(argv.includes('--transfer') ? ['sftp-upload-file', 'sftp-download-file'].map(name => ({ name, description: `Fake ${name}.`,
+    inputSchema: { type: 'object', properties: { localPath: { type: 'string' }, remotePath: { type: 'string' } } } })) : []),
 ];
+const recordFile = argValue('--record');
 
 const resourceCount = argValue('--resources') !== undefined ? Number(argValue('--resources')) : undefined;
 const loopCursor = argv.includes('--loop-cursor');
 const withPrompts = argv.includes('--prompts');
 const withTemplates = argv.includes('--templates');
+const echoMeta = argv.includes('--echo-meta');
 const server = new Server({ name: 'fake-backend', version: '1.0.0' }, { capabilities: {
   tools: { listChanged: true },
   ...(resourceCount !== undefined || withTemplates ? { resources: {} } : {}),
@@ -149,6 +157,7 @@ if (defsFile) {
 }
 server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
   if (req.params.name === 'crash') process.exit(1);
+  if (recordFile) appendFileSync(recordFile, JSON.stringify({ tool: req.params.name, args: req.params.arguments ?? {} }) + '\n');
   if (req.params.name === 'long-task') {
     const token = req.params._meta?.progressToken;
     if (token !== undefined) {
@@ -180,7 +189,8 @@ server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
 });
 const echo = (req) => ({
   content: [
-    { type: 'text', text: JSON.stringify({ backend: name, tool: req.params.name, args: req.params.arguments ?? {} }) },
+    { type: 'text', text: JSON.stringify({ backend: name, tool: req.params.name, args: req.params.arguments ?? {},
+      ...(echoMeta ? { meta: (({ progressToken: _t, ...m }) => m)(req.params._meta ?? {}) } : {}) }) },
     { type: 'text', text: 'end' },
   ],
 });

@@ -75,9 +75,11 @@ export async function startGateway({ servers, policy, prefix = 'gw-', env = {}, 
   }
 
   let nextSession = 0, nextId = 0;
-  async function session(identity) {
+  // `origin`: where the session's requests came from ({ host, forwardedProto }), as
+  // mcpTransport.ts records it; none, as for stdio, when left out.
+  async function session(identity, origin) {
     const t = new MockTransport(`${prefix}sess-${++nextSession}`);
-    P.setSessionIdentity(t.sessionId, identity);
+    P.setSessionIdentity(t.sessionId, identity, origin);
     await createServerInstance().connect(t);
     const rpc = (method, params) => new Promise(resolve => {
       const id = ++nextId;

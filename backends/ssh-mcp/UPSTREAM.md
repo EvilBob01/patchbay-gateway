@@ -37,6 +37,16 @@ Changes made to vendored files after the verbatim import (`2266dbb`). Each patch
 | 8af1d6e | `--legacy-algorithms`: opt-in to the pre-2010 OpenSSH algorithms for all connections of the process, a command-line flag only. A connection over a bastion (`via`) keeps upstream's order, chacha20 last, with the same additions |
 | b051654, c507bda, 5f6354d | Review fixes for the reader |
 
+## Several lines per command
+
+Off unless the gateway allows it for a call. The gateway sends `_meta["io.patchbay/ssh"] = { "multiLine": true }` on calls to `run-command`, `destructive-command` and `privileged-command` when `ssh.multiLineCommands` is on in its `tool_policy.json`, and removes any value a client sent under that key. ssh-mcp honours it only when `PATCHBAY_SSH_HOST` is set (`src/patchbay/call-meta.ts`), and never for `read-command` or a command run in a session. CRLF becomes LF; a lone CR, U+2028, U+2029 and NUL are still refused. The policy engine reads every line, as it reads `a; b`. With a profile `workdir`, a multi-line command runs as `cd <dir> || exit` followed by the lines, so no line runs in the wrong folder (`withWorkdir` in `src/ssh/connection.ts`). The three tool descriptions say several lines are accepted only where the gateway admin allows it.
+
+A here-document that a shell on its line reads as its program is read as a command sent on its own is: in both dialects when it holds a backslash, and with the loose reading for its class (`shellInputOf` in `src/policy/bash-rewrite.ts`, used by `scanForForbidden` and `classifyUncached` in `src/policy/classifier.ts`). Before several lines were accepted, no command could hold a here-document. With an unquoted delimiter the body is read as written and as the shell on the line hands it on (`\\`, `\$`, `` \` `` and `\` at a line's end decoded). A here-document an interpreter reads as its program is read as the same program sent as a here-string (`programInputOf`, `readsProgram` in `COMMAND_FACTS`). The value of each `alias NAME=VALUE` is read as a command (`aliasValuePrograms`), since a later line runs it, and with several lines `src/guard/sanitizer.ts` refuses a command that names `BASH_ALIASES`.
+
+## The transfer folder
+
+Under the gateway, `PATCHBAY_SSH_TRANSFER_ROOT` is the transfer root: it wins over `defaults.transferRoot`, and a config reload neither sets nor changes it. With `PATCHBAY_SSH_HOST` set and no root (a Windows gateway), `sftp-upload-file` and `sftp-download-file` are not registered. Without the gateway, the config decides, as upstream (`src/patchbay/transfer-root.ts`; `fixedByGateway` in `src/tools/local-path.ts`, used by `src/index.ts`, `src/config/reload.ts` and `src/tools/transfer-tools.ts`). The gateway puts the caller's own folder in front of `localPath`. Under the gateway the two tools' descriptions and their `localPath` say it is a file name in the caller's transfer folder (`GATEWAY_FILE_TOOL_TEXT`); without it, upstream's words stand. Under the gateway there is usually no `config.toml`; a missing one is checked by its lexical folder instead of refusing the two tools.
+
 ## Built-in rules and their ids
 
 Thirteen ids are the ones of 2.22.1. 2.35.0 refuses one thing more, with an id of its own: `too-large-to-read`, a command whose brace expansion, nested commands or list of write targets is too large to read to the end. With that rule off, such a line is held against the other rules only as it was sent, not in what it carries, and its class stays at least `destructive`. `write-authorized-keys` also covers `authorized_keys2`, and all write rules see wildcards and expansions in the target (`authorized_key[s]`, `/e?c/cron.d/x`).
@@ -123,16 +133,23 @@ Vendored files that no longer match `UPSTREAM-FILES.sha256`, each with the Patch
 | `src/cli.ts` | ssh-mcp(patchbay): --legacy-algorithms on 2.35.0, over a bastion too |
 | `src/config/loader.ts` | ssh-mcp(patchbay): --legacy-algorithms on 2.35.0, over a bastion too |
 | `src/config/reload-diff.ts` | ssh-mcp(patchbay): --legacy-algorithms on 2.35.0, over a bastion too |
-| `src/config/reload.ts` | ssh-mcp(patchbay): --legacy-algorithms on 2.35.0, over a bastion too |
-| `src/index.ts` | ssh-mcp(patchbay): rule ids, rule set and fixed protection on 2.35.0; ssh-mcp(patchbay): --legacy-algorithms on 2.35.0, over a bastion too |
-| `src/policy/classifier.ts` | ssh-mcp(patchbay): rule ids, rule set and fixed protection on 2.35.0; ssh-mcp(patchbay): shell reader |
+| `src/config/reload.ts` | ssh-mcp(patchbay): --legacy-algorithms on 2.35.0, over a bastion too; ssh-mcp: transfer folder from the gateway |
+| `src/guard/sanitizer.ts` | ssh-mcp: several lines per command when the gateway allows it |
+| `src/index.ts` | ssh-mcp(patchbay): rule ids, rule set and fixed protection on 2.35.0; ssh-mcp(patchbay): --legacy-algorithms on 2.35.0, over a bastion too; ssh-mcp: transfer folder from the gateway |
+| `src/policy/bash-rewrite.ts` | ssh-mcp: rules apply to every line of a command |
+| `src/policy/classifier.ts` | ssh-mcp(patchbay): rule ids, rule set and fixed protection on 2.35.0; ssh-mcp(patchbay): shell reader; ssh-mcp: rules apply to every line of a command |
 | `src/policy/engine.ts` | ssh-mcp(patchbay): rule ids, rule set and fixed protection on 2.35.0 |
 | `src/policy/never-allowed-writes.ts` | ssh-mcp(patchbay): rule ids, rule set and fixed protection on 2.35.0 |
 | `src/policy/shell-grammar.ts` | ssh-mcp(patchbay): shell reader |
 | `src/ssh/algorithms.ts` | ssh-mcp(patchbay): --legacy-algorithms on 2.35.0, over a bastion too |
-| `src/ssh/connection.ts` | ssh-mcp(patchbay): --legacy-algorithms on 2.35.0, over a bastion too |
-| `src/tools/command-tools.ts` | ssh-mcp(patchbay): rule ids, rule set and fixed protection on 2.35.0 |
+| `src/ssh/connection.ts` | ssh-mcp(patchbay): --legacy-algorithms on 2.35.0, over a bastion too; ssh-mcp: several lines per command when the gateway allows it |
+| `src/tools/command-tools.ts` | ssh-mcp(patchbay): rule ids, rule set and fixed protection on 2.35.0; ssh-mcp: several lines per command when the gateway allows it |
+| `src/tools/descriptions.ts` | ssh-mcp: several lines per command when the gateway allows it |
+| `src/tools/local-path.ts` | ssh-mcp: transfer folder from the gateway |
+| `src/tools/pipeline.ts` | ssh-mcp: several lines per command when the gateway allows it |
+| `src/tools/transfer-tools.ts` | ssh-mcp: transfer folder from the gateway |
 | `src/types.ts` | ssh-mcp(patchbay): --legacy-algorithms on 2.35.0, over a bastion too |
+| `test/e2e/introspection.e2e.test.ts` | ssh-mcp: several lines per command when the gateway allows it |
 | `test/fixtures/policy/grammar-edge-cases.json` | ssh-mcp(patchbay): shell reader |
 | `test/unit/cli-unknown-flags.test.ts` | ssh-mcp(patchbay): --legacy-algorithms on 2.35.0, over a bastion too |
 | `test/unit/config/reload-diff.test.ts` | ssh-mcp(patchbay): --legacy-algorithms on 2.35.0, over a bastion too |

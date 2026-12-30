@@ -14,6 +14,7 @@ import type { InstanceContext } from './instanceContext.js';
 import { visibleTools, notFound, heldRefError, resolveRef, type VisibleTool } from './toolLookup.js';
 import { forwardToolCall, type ToolCallAuditCtx } from './toolCall.js';
 import { authorizeSshRulesTool, handleSshRulesTool, refuseSetThroughRead, sshRulesActionOf, sshRulesToolName } from './sshRulesTools.js';
+import { handleTransferLink, isTransferLinkName, refuseTransferLinkThroughRead, transferLinkToolName } from './transferLinks.js';
 
 /** How this caller uses a tool from here: by name, or through call_read/call_write. */
 const howToUse = (inst: InstanceContext, v: VisibleTool, toolClass: 'read' | 'write'): string => {
@@ -98,6 +99,16 @@ export const handleGatewayTool = async (inst: InstanceContext, action: GatewayAc
         refuseSetThroughRead(identity, metaName);
       }
       return handleSshRulesTool(own, inner, identity, audit);
+    }
+    // The transfer link tool: the same handler as a direct call. A write tool.
+    if (isTransferLinkName(args.tool)) {
+      audit.tool = transferLinkToolName(currentSeparator);
+      audit.arguments = inner ?? {};
+      if (action === 'call_read') {
+        await handleTransferLink(undefined, identity, inst.originOf(extra), audit, { checkOnly: true });
+        refuseTransferLinkThroughRead(metaName);
+      }
+      return handleTransferLink(inner, identity, inst.originOf(extra), audit);
     }
     const ref = resolveRef(args.tool);
     // Unknown: exactly the error a direct call to that name gets.

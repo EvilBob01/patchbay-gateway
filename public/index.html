@@ -115,6 +115,16 @@
                group: the most specific setting wins.</p>
             <div class="ssh-rules-panel">
                 <div class="ssh-rules-lock">
+                    <label class="ssh-rules-check" for="ssh-settings-multiline">
+                        <input type="checkbox" role="switch" id="ssh-settings-multiline" aria-describedby="ssh-settings-multiline-note" disabled>
+                        Allow commands with more than one line</label>
+                    <span id="ssh-settings-state" class="ssh-policy-note" role="status"></span>
+                </div>
+                <p id="ssh-settings-multiline-note" class="ssh-policy-note">The SSH rules check every line.</p>
+                <p id="ssh-settings-error" class="error-message" role="alert"></p>
+            </div>
+            <div class="ssh-rules-panel">
+                <div class="ssh-rules-lock">
                     <label class="ssh-rules-check" for="ssh-rules-lock-toggle">
                         <input type="checkbox" role="switch" id="ssh-rules-lock-toggle" data-fkey="lock" aria-describedby="ssh-rules-lock-note" disabled>
                         Allow AI rule edits</label>

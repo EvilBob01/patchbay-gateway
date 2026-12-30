@@ -1,3 +1,5 @@
+import { ensureTransferRoot } from './transferFolder.js';
+import type { RequestOrigin } from './transferLinks.js';
 import { Server } from "@modelcontextprotocol/server";
 import { logger } from './logger.js';
 import * as eventsource from 'eventsource';
@@ -32,9 +34,13 @@ global.EventSource = eventsource.EventSource;
 // to whichever session connected last -- i.e. it would have attributed calls to
 // the wrong user. Do not reintroduce a shared server.
 const sessionIdentities = new Map<string, CallerIdentity>();
+// Where each session's requests came from (Host, X-Forwarded-Proto): the base of
+// a transfer link (transferLinks.ts). None for stdio.
+const sessionOrigins = new Map<string, RequestOrigin>();
 
-export const setSessionIdentity = (sessionId: string, identity: CallerIdentity): void => {
+export const setSessionIdentity = (sessionId: string, identity: CallerIdentity, origin?: RequestOrigin): void => {
   sessionIdentities.set(sessionId, identity);
+  if (origin) sessionOrigins.set(sessionId, origin);
 };
 
 /** Identity bound to a session, if any. Used by mcpTransport.ts for the legacy /message route. */
@@ -42,6 +48,7 @@ export const getSessionIdentity = (sessionId: string): CallerIdentity | undefine
 
 export const clearSessionIdentity = (sessionId: string): void => {
   sessionIdentities.delete(sessionId);
+  sessionOrigins.delete(sessionId);
 };
 
 /**
@@ -58,6 +65,8 @@ const __mcpProxyDirname = path.dirname(fileURLToPath(import.meta.url));
 
 // --- Server Creation ---
 export const createServer = async () => {
+  // Before the backends start: the bundled ssh-mcp is told where the folder is (bundledEnv).
+  await ensureTransferRoot();
   await startBackends();
 
   const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms)); // Define sleep
@@ -97,7 +106,7 @@ export interface ServerInstanceOptions {
    * no session. `clientIp` keys anonymous callers' state (rate limit,
    * lethal trifecta) instead of a session id.
    */
-  modern?: { identity: CallerIdentity; clientIp?: string };
+  modern?: { identity: CallerIdentity; clientIp?: string; origin?: RequestOrigin };
 }
 
 export type { ProtocolEra } from './instanceContext.js';
@@ -172,6 +181,11 @@ function buildServerInstance(sleep: (ms: number) => Promise<unknown>, opts: Serv
   const era: ProtocolEra = opts.modern ? 'modern' : 'legacy';
   const identityOf = (ctx: any): CallerIdentity => opts.modern ? opts.modern.identity : identityFor(ctx);
   const sessionOf = (ctx: any): string | undefined => opts.modern ? undefined : ctx?.sessionId as string | undefined;
+  const originOf = (ctx: any): RequestOrigin | undefined => {
+    if (opts.modern) return opts.modern.origin;
+    const sid = ctx?.sessionId as string | undefined;
+    return sid ? sessionOrigins.get(sid) : undefined;
+  };
   const trifectaCheck = (sessionId: string | undefined, identity: CallerIdentity, backend: string, tool: string,
       cfg: TrifectaConfig): TrifectaDecision => {
     if (!opts.modern) return checkTrifecta(trifectaStateKey(sessionId, identity, opts.singleUser), identity, backend, tool, cfg);
@@ -190,7 +204,7 @@ function buildServerInstance(sleep: (ms: number) => Promise<unknown>, opts: Serv
   const activatedLazy = new Set<string>();
 
   // What the handler modules get from this instance.
-  const inst: InstanceContext = { era, identityOf, sessionOf, trifectaCheck, callRateKey, activatedLazy, sleep };
+  const inst: InstanceContext = { era, identityOf, sessionOf, originOf, trifectaCheck, callRateKey, activatedLazy, sleep };
 
   registerToolHandlers(server, inst);
 

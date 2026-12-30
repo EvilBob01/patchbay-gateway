@@ -42,6 +42,8 @@ export interface LocalPathContext {
    * reload that reads another ssh config replaces it.
    */
   sshConfig?: readonly ForbiddenDir[];
+  /** Patchbay: the root was set by the gateway (`src/patchbay/transfer-root.ts`). */
+  fixedByGateway?: boolean;
 }
 
 export interface LocalReadFile {
@@ -192,8 +194,14 @@ async function configuredRoot(ctx: LocalPathContext): Promise<ResolvedRoot> {
     let configDir: string;
     try {
       configDir = dirname(await realpath(resolve(ctx.configPath)));
-    } catch {
-      invalid('The SSH MCP config directory cannot be resolved safely');
+    } catch (error) {
+      // Patchbay: under the gateway the host comes from the command line and there
+      // is usually no config.toml. A config that does not exist cannot contain the
+      // root, but its lexical folder still can once it is created, so that is checked.
+      if (!(ctx.fixedByGateway && (error as NodeJS.ErrnoException)?.code === 'ENOENT')) {
+        invalid('The SSH MCP config directory cannot be resolved safely');
+      }
+      configDir = dirname(resolve(ctx.configPath));
     }
     if (pathsOverlap(canonical, configDir)) {
       invalid('defaults.transferRoot must be separate from the SSH MCP config directory');

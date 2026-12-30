@@ -16,6 +16,7 @@ import { reapOnce } from './ssh/reaper.js';
 import { CommandQuota } from './policy/quota.js';
 import { createServerFactory } from './server-factory.js';
 import { ConfigReloader, installSighupReload } from './config/reload.js';
+import { transferRootFor } from './patchbay/transfer-root.js';
 import {
   parseArgv,
   loadAppConfig,
@@ -59,8 +60,9 @@ async function main() {
   // Everything the transfer-root gate needs that it must not reach for itself:
   // which config file was actually loaded, and which directories are off limits.
   // `sshConfig` is what the ssh config read adds to them; the reloader replaces it.
+  // Patchbay: the gateway's transfer folder wins over the config's.
   const localPath: LocalPathContext = {
-    transferRoot: config.defaults.transferRoot,
+    ...transferRootFor(config.defaults.transferRoot),
     configPath: getConfigPath(argv.config || undefined),
     forbidden: transferForbiddenDirs(),
     sshConfig: startup.sshConfigExclusions ?? [],

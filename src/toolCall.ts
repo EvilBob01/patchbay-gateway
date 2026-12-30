@@ -19,6 +19,9 @@ import { asGatewayResult, type InstanceContext } from './instanceContext.js';
 import { notFound, pendingReviewError, pendingReviewErrorFor, heldByKey, downBackendKey } from './toolLookup.js';
 import { resolveCallTimeout, formatDuration, type CallTimeout } from './callTimeout.js';
 import { reportIfRuleRefusal } from './sshRuleBlocked.js';
+import { isBundledSshMcp } from './bundledSshMcp.js';
+import { sshCallMeta } from './sshCallMeta.js';
+import { isTransferCall, transferCallArgs, scrubTransferResult, withoutFolder } from './transferCall.js';
 
 // --- Progress relay ---------------------------------------------------------
 //
@@ -140,6 +143,17 @@ export const callTimeoutError = (exposedName: string, backend: string, t: CallTi
  */
 export const forwardToolCall = async (inst: InstanceContext, request: any, audit: ToolCallAuditCtx, identity: CallerIdentity, sessionId: string | undefined,
                                extra: any, resolvedKey?: string, requireRead = false): Promise<any> => {
+  // Room a transfer holds in the caller's folder until the call is over (transferFolder.ts).
+  const held: { release?: () => void } = {};
+  try {
+    return await forwardHeld(inst, request, audit, identity, sessionId, extra, resolvedKey, requireRead, held);
+  } finally {
+    held.release?.();
+  }
+};
+
+const forwardHeld = async (inst: InstanceContext, request: any, audit: ToolCallAuditCtx, identity: CallerIdentity, sessionId: string | undefined,
+                           extra: any, resolvedKey: string | undefined, requireRead: boolean, held: { release?: () => void }): Promise<any> => {
   const { trifectaCheck, sleep } = inst;
   let { name: requestedExposedName, arguments: args } = request.params;
   let originalQualifiedName: string | undefined;
@@ -254,6 +268,17 @@ export const forwardToolCall = async (inst: InstanceContext, request: any, audit
       throw gatewayError(TRIFECTA_BLOCKED_CODE, trifecta.message || 'Blocked by lethal-trifecta policy', { trifecta: trifecta.detail });
   }
 
+  // sftp-upload-file / sftp-download-file on the bundled ssh-mcp: `localPath` is a
+  // file in the caller's own transfer folder (transferCall.ts). Its name is taken
+  // out of the answer again.
+  let transferFolder: string | null = null;
+  if (isTransferCall(isBundledSshMcp(currentActiveServersConfig[backendName]), originalToolNameForBackend)) {
+      const rewritten = await transferCallArgs(identity, originalToolNameForBackend, args, currentSeparator);
+      args = rewritten.args;
+      transferFolder = rewritten.folder;
+      held.release = rewritten.release;
+  }
+
   // --- Retry Logic ---
   // The backend's transport decides how often and how fast (retrySettings).
   const { maxRetries, delayBaseMs: retryDelayBaseMs } = retrySettings(clientForTool.transportType);
@@ -309,10 +334,12 @@ export const forwardToolCall = async (inst: InstanceContext, request: any, audit
 
       try {
           logger.log(`Forwarding tool call for exposed name '${requestedExposedName}' (original qualified name: '${originalQualifiedName}'). Forwarding to server '${clientForTool.name}' as tool '${originalToolNameForBackend}' (Attempt ${attempt + 1})`);
-          // The client's _meta goes to the backend whole, except progressToken:
-          // the backend gets a gateway token instead, and its progress is
-          // relayed to the client under the client's token, on the client's
-          // request stream (see "Progress relay" above).
+          // The client's _meta goes to the backend whole, except progressToken
+          // and the gateway's own per-call key (sshCallMeta.ts): the backend
+          // gets a gateway token instead, and its progress is relayed to the
+          // client under the client's token, on the client's request stream
+          // (see "Progress relay" above). The per-call settings come from the
+          // policy read for this attempt.
           const { progressToken: clientProgressToken, ...clientMeta } = (request.params._meta ?? {}) as Record<string, unknown>;
           const gatewayToken = clientProgressToken !== undefined && extra?.mcpReq?.notify ? `patchbay-progress-${randomUUID()}` : undefined;
           if (gatewayToken) {
@@ -322,7 +349,8 @@ export const forwardToolCall = async (inst: InstanceContext, request: any, audit
                       .catch((e: any) => logger.warn(`Could not relay progress for '${requestedExposedName}': ${e?.message || e}`));
               });
           }
-          const upstreamMeta = { ...clientMeta, ...(gatewayToken ? { progressToken: gatewayToken } : {}) };
+          const ownMeta = sshCallMeta(clientMeta, isBundledSshMcp(currentActiveServersConfig[clientForTool.name]), policyNow.ssh);
+          const upstreamMeta = { ...ownMeta, ...(gatewayToken ? { progressToken: gatewayToken } : {}) };
           // The gateway keeps the call's clock itself (callTimeout.ts): the
           // SDK's resetTimeoutOnProgress only sees progress under its own
           // token, and the relay above uses the gateway's. Each relayed
@@ -362,12 +390,17 @@ export const forwardToolCall = async (inst: InstanceContext, request: any, audit
           }
           logger.log(`[Tool Call] Backend response received for '${requestedExposedName}'. Passing to SDK Server.`);
           if (!refusalReported) reportIfRuleRefusal(clientForTool.name, clientForTool.config, backendResponse);
-          return asGatewayResult(backendResponse); // Success! Return the response.
+          const answer = asGatewayResult(backendResponse); // Success! Return the response.
+          return transferFolder ? scrubTransferResult(answer, transferFolder) : answer;
       } catch (error: any) {
           // The gateway's own timeout is final: the call ran its full time and
           // may still be running, so it is never replayed. Its backend is not
           // marked down either: a slow backend is not a dead one.
           if (error instanceof GatewayCallTimeout) throw error.error;
+          if (transferFolder && typeof error?.message === 'string') {
+              error.message = withoutFolder(error.message, transferFolder);
+              if (error.data !== undefined) error.data = scrubTransferResult(error.data, transferFolder);
+          }
           lastError = error;
           logger.warn(`Attempt ${attempt + 1} to call tool '${requestedExposedName}' failed: ${error.message}`);
 

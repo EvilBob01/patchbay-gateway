@@ -28,7 +28,7 @@ const selfWarning = (name) => `${name}: --host=127.0.0.1 is this gateway. The ga
 /** What the gateway holds, and its answers to the routes the tab uses. */
 function fakeGateway({ rules = EMPTY, exists = true, hosts = [bundled('web01'), bundled('db01')], extra = {} } = {}) {
   const g = {
-    rules: clone(rules), rev: exists ? 1 : 'none', exists, hosts, extra, log: [], fail: null,
+    rules: clone(rules), rev: exists ? 1 : 'none', exists, hosts, extra, log: [], fail: null, ssh: { multiLineCommands: false },
     locks: { aiRuleEdits: { locked: true, relockAt: null, changedBy: null, changedAt: null } },
     posts: () => g.log.filter(x => x.method === 'POST' && x.url === '/admin/ssh-rules'),
     view() {
@@ -45,6 +45,14 @@ function fakeGateway({ rules = EMPTY, exists = true, hosts = [bundled('web01'), 
     },
     answer(method, url, body, headers) {
       if (g.fail && method === 'POST') { const f = g.fail; g.fail = null; if (f instanceof Error) throw f; return f; }
+      if (url === '/admin/ssh-settings') {
+        if (method === 'POST') {
+          if (typeof body.multiLineCommands !== 'boolean') return { status: 400, body: { error: '"multiLineCommands" must be true or false.' } };
+          g.ssh = { multiLineCommands: body.multiLineCommands };
+          return { status: 200, body: { success: true, ...g.ssh } };
+        }
+        return { status: 200, body: g.ssh };
+      }
       if (url === '/admin/locks') {
         if (method === 'POST') g.locks = { aiRuleEdits: { locked: body.aiRuleEdits.locked, relockAt: null, changedBy: 'admin', changedAt: null } };
         return { status: 200, body: g.locks };
@@ -374,6 +382,28 @@ test('7: the first save asks about unmarked hosts that are this gateway', async 
   await p.change(p.host('gw').querySelector('input'), true);
   assert.equal(modal(p), null, 'nothing to ask when this save marks it');
   assert.equal(p.g.posts().length, 1);
+});
+
+test('the multi-line switch shows the saved value, saves it, and keeps the saved state when a save fails', async () => {
+  const g = fakeGateway();
+  g.ssh = { multiLineCommands: true };
+  const p = await page(g);
+  const toggle = p.doc.getElementById('ssh-settings-multiline');
+  assert.equal(toggle.checked, true, 'the file says on');
+  assert.equal(toggle.disabled, false);
+  assert.equal(toggle.closest('label').textContent.trim(), 'Allow commands with more than one line');
+  assert.equal(p.doc.getElementById(toggle.getAttribute('aria-describedby')).textContent, 'The SSH rules check every line.');
+  await p.change(toggle, false);
+  assert.deepEqual(p.g.log.at(-1), { method: 'POST', url: '/admin/ssh-settings', body: { multiLineCommands: false }, headers: p.g.log.at(-1).headers });
+  assert.deepEqual(p.g.ssh, { multiLineCommands: false });
+  assert.equal(toggle.checked, false);
+  p.g.fail = { status: 400, body: { error: 'Not saved: disk full' } };
+  await p.change(toggle, true);
+  assert.equal(toggle.checked, false, 'still the saved state');
+  assert.match(p.text('ssh-settings-error'), /disk full/);
+  p.w.SshRules.reset();
+  assert.equal(toggle.checked, false);
+  assert.equal(toggle.disabled, true, 'signed out: nothing to show');
 });
 
 test('9: the lock switch uses /admin/locks and shows what locks.js says', async () => {

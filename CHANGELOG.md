@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.5.0 (2026-12-30)
+
+### Added
+
+- **Commands with more than one line, where the admin allows it.** A switch on the SSH
+  rules tab ("Allow commands with more than one line", `"ssh": { "multiLineCommands": true }`
+  in `tool_policy.json`, off by default) lets `run-command`, `destructive-command` and
+  `privileged-command` on bundled hosts take a script of several lines. The SSH rules check
+  every line. `read-command` and sessions stay single-line. New admin endpoints
+  `GET|POST /admin/ssh-settings`.
+- **`sftp-upload-file` and `sftp-download-file` work.** The gateway makes a private
+  transfer folder (`PATCHBAY_TRANSFER_DIR`, default `/var/lib/patchbay/transfer`) with a
+  folder per caller, and `localPath` is a file name in it. 256 MiB a file, 2 GiB a caller,
+  files kept 24 hours. Not on a Windows gateway.
+- **One-time links to the transfer folder.** A new tool, `patchbay__transfer_link`, gives
+  a link and a `curl` command to upload a file from the AI's computer, or download one to
+  it. A link works once, for 10 minutes. See [ssh-rules.md](docs/ssh-rules.md#moving-files).
+
+### Changed
+
+- **Five tools on every bundled SSH host need approval in the Review tab once**, because
+  their descriptions changed: `run-command`, `destructive-command` and `privileged-command`
+  (several lines, where the admin allows it), `sftp-upload-file` and `sftp-download-file`
+  (what `localPath` is). They are held back until then.
+- A request to the gateway may take up to an hour to arrive, instead of Node's 5 minutes, so
+  a large upload over a slow line is not cut off. One that sends nothing for a minute is.
+- A here-document fed to a shell on bundled hosts is checked by the SSH rules like a
+  command of its own.
+
 ## 1.4.0 (2026-12-27)
 
 ### Added

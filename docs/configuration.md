@@ -226,6 +226,7 @@ See [Health probes and readiness](#health-probes-and-readiness).
 | `TOOLS_FOLDER` | *(none)* | Parent directory for a stdio server's install commands when the server has no `installDirectory`. Each server installs into `<TOOLS_FOLDER>/<server-key>`. |
 | `INSTALLER_BASE_DIR` | `/opt/patchbay-installer-base` | Prebuilt payload for the Windows client installer ([client-setup.md](client-setup.md#windows-installer-bundle)). |
 | `PATCHBAY_PUBLIC_URL` | *(none)* | The gateway address clients should use, e.g. `https://gateway.example.com` (a path is kept, a trailing `/` dropped). The Windows installer ZIP writes `<this>/mcp` into its `params.json`. Unset, the URL comes from the request: the `Host` header and, behind a proxy, `X-Forwarded-Proto`. Those are used only when well formed (a plain `host[:port]`; exactly `http` or `https`); otherwise the download is refused with 400 and asks for this setting. Set it when the admin UI is reached by a different name than clients use. |
+| `PATCHBAY_TRANSFER_DIR` | `<PATCHBAY_STATE_DIR or /var/lib/patchbay>/transfer` | The transfer folder for `sftp-upload-file` and `sftp-download-file` on bundled hosts. Made at start, mode 0700. Not used on a Windows gateway. See [ssh-rules.md](ssh-rules.md#moving-files). |
 | `PATCHBAY_PLUGINS_DIR` | `/opt/patchbay-backends` | Directory scanned for backend plugin manifests, which the Add Server wizard offers as choices. See [plugins.md](plugins.md). |
 | `SSH_PUBLIC_KEY_PATH` | `~/.ssh/id_ed25519.pub` of the service user | Public key the **Deploy Key** tab appends to a host's `authorized_keys`. The matching private key (same path without `.pub`) is the default `--key` the Add Server wizard offers for SSH backends. |
 | `MAIL_ACCOUNTS_PLAINTEXT_PATH` | `/etc/imap-mcp-accounts.json` | File the **Mailboxes** tab writes for the mail connector (see [Mailboxes](#mailboxes-mail_accountsjson)). |
@@ -1018,6 +1019,22 @@ annotations at all, so without a `read` list nearly everything is write and
 security decision reviewed with the rest of the policy, and the Servers tab rewrites
 `mcp_server.json`. A malformed section makes the whole file invalid, like any other
 policy error, and with an invalid file every tool counts as write.
+
+### `ssh` section
+
+Settings for the ssh-mcp bundled with the gateway. Top level, never inside `users`:
+
+```json
+"ssh": { "multiLineCommands": false }
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `multiLineCommands` | `false` | `true`: `run-command`, `destructive-command` and `privileged-command` on bundled hosts accept a command of several lines. The SSH rules check every line, as they check `a; b`. Never for `read-command`, and never in a session. With a working folder set for the host, the command runs as `cd <folder> \|\| exit` and then its lines, so no line runs in the wrong folder. |
+
+The **SSH rules** tab has a switch for it ("Allow commands with more than one line").
+The gateway tells the bundled ssh-mcp per call, in a `_meta` entry of its own; a value a
+client sends there is always removed. Other ssh-mcp copies don't get it.
 
 ## Rate limits
 

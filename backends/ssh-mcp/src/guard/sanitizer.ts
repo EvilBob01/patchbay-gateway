@@ -4,6 +4,8 @@ import { extractBinary } from '../policy/classifier.js';
 
 /** Every character a shell would read as the end of one command and the start of another. */
 const LINE_BREAKS = /[\r\n\u2028\u2029]/;
+/** With several lines allowed (Patchbay): every line break but a plain LF, once CRLF became LF. */
+const ODD_LINE_BREAKS = /[\r\u2028\u2029]/;
 const NUL = /\u0000/;
 
 /**
@@ -40,21 +42,45 @@ const NUL = /\u0000/;
  */
 const SYNTHETIC_NAMESPACE = /^(?:sftp|session):/;
 
-export function sanitizeCommand(command: unknown, maxChars: number): string {
+/**
+ * Patchbay: `multiLine` is set only when the gateway allowed several lines for this
+ * call (patchbay/call-meta.ts). Then CRLF becomes LF and plain LFs pass to the policy
+ * engine, which reads every line as it reads `a; b`. A lone CR and the Unicode
+ * separators are still refused: a shell does not read them as a line break, so the
+ * engine and the shell could disagree about where a command ends.
+ */
+export function sanitizeCommand(command: unknown, maxChars: number, opts: { multiLine?: boolean } = {}): string {
   if (typeof command !== 'string') {
     throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Command must be a string');
   }
-  const cleaned = command.trim();
+  const cleaned = (opts.multiLine === true ? command.replace(/\r\n/g, '\n') : command).trim();
   if (!cleaned) {
     throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Command cannot be empty');
   }
-  if (LINE_BREAKS.test(cleaned)) {
+  if (opts.multiLine === true && ODD_LINE_BREAKS.test(cleaned)) {
+    throw new ProtocolError(
+      ProtocolErrorCode.InvalidParams,
+      'Command cannot contain a carriage return on its own or a Unicode line or paragraph ' +
+      'separator. Several lines are accepted here, separated by plain line feeds (or CRLF).',
+    );
+  }
+  if (opts.multiLine !== true && LINE_BREAKS.test(cleaned)) {
     throw new ProtocolError(
       ProtocolErrorCode.InvalidParams,
       'Command cannot contain a line break: a second line would run past the classifier ' +
       'that only saw the first. It is refused rather than silently joined into one line, ' +
       'which is what happened before and changed what ran without saying so. ' +
       'To run a multi-line script, upload it with sftp-upload and execute it by path.',
+    );
+  }
+  // Patchbay: bash makes an alias of each BASH_ALIASES entry, which a later line then
+  // runs under a name the rules read as itself. The name is matched with its quoting
+  // taken out, as the shell reads it.
+  if (opts.multiLine === true && LINE_BREAKS.test(cleaned) && /BASH_ALIASES/.test(cleaned.replace(/["'\\]/g, ''))) {
+    throw new ProtocolError(
+      ProtocolErrorCode.InvalidParams,
+      'A command of several lines cannot set BASH_ALIASES: a later line would run the alias ' +
+      'under a name the SSH rules read as itself. Use the command itself, or a script uploaded with sftp-upload.',
     );
   }
   if (NUL.test(cleaned)) {

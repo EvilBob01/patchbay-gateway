@@ -408,6 +408,33 @@ export function recordSshRulesChange(e: {
 }
 
 /**
+ * Record one file transfer through the transfer folder (transferLinks.ts): a
+ * link made, an upload or a download through one. The file's name as the
+ * caller gave it and its size; never its contents, the link or its token.
+ */
+export function recordTransfer(e: {
+  identity: CallerIdentity;
+  direction: 'upload' | 'download';
+  name: string;
+  bytes?: number;
+  ok: boolean;
+  reason?: string;
+}): void {
+  if (!ENABLED) return;
+  appendLine(JSON.stringify({
+    ts: new Date().toISOString(),
+    event: 'transfer',
+    user: e.identity.username,
+    identityKind: e.identity.kind,
+    direction: e.direction,
+    name: e.name,
+    ...(e.bytes !== undefined ? { bytes: e.bytes } : {}),
+    ok: e.ok,
+    ...(e.reason ? { reason: e.reason } : {}),
+  }) + '\n');
+}
+
+/**
  * Record a rule change refused to an AI caller (the patchbay/ssh_rules_set
  * tool, sshRulesTools.ts), beside the call's own tools/call line. `detail` is a
  * short reason, not always the caller's message; it never repeats long input.

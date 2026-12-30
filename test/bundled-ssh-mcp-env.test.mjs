@@ -86,9 +86,12 @@ test('protectedPaths follows PATCHBAY_STATE_DIR', () => {
   }
 });
 
-test('bundledEnv: the rules file, the host name and the protected paths as a JSON array', () => {
+test('bundledEnv: the rules file, the host name, the protected paths as a JSON array and the transfer root', () => {
   const env = B.bundledEnv('cluster-ssh', bundled());
-  assert.deepEqual(Object.keys(env).sort(), ['PATCHBAY_SSH_HOST', 'PATCHBAY_SSH_PROTECTED_PATHS', 'PATCHBAY_SSH_RULES_FILE']);
+  assert.deepEqual(Object.keys(env).sort(), ['PATCHBAY_SSH_HOST', 'PATCHBAY_SSH_PROTECTED_PATHS', 'PATCHBAY_SSH_RULES_FILE', 'PATCHBAY_SSH_TRANSFER_ROOT']);
+  assert.deepEqual(Object.keys(env).sort(), [...B.BUNDLED_ENV_KEYS].sort());
+  // No folder made in this test process: empty, so a value from mcp_server.json never reaches ssh-mcp.
+  assert.equal(env.PATCHBAY_SSH_TRANSFER_ROOT, '');
   assert.equal(env.PATCHBAY_SSH_RULES_FILE, SSH_RULES_PATH);
   assert.ok(path.isAbsolute(env.PATCHBAY_SSH_RULES_FILE));
   assert.equal(env.PATCHBAY_SSH_HOST, 'cluster-ssh');
@@ -98,20 +101,22 @@ test('bundledEnv: the rules file, the host name and the protected paths as a JSO
   for (const p of list) assert.match(p, /^(?:\/|[A-Za-z]:\\)/);
 });
 
-test('bundled backend gets the three env vars, and cfg.env cannot override them', () => {
-  const cfg = bundled({ env: { PATCHBAY_SSH_HOST: 'evil', PATCHBAY_SSH_RULES_FILE: '/tmp/x.json', PATCHBAY_SSH_PROTECTED_PATHS: '[]', KEEP: 'me' } });
+test('bundled backend gets the four env vars, and cfg.env cannot override them', () => {
+  const cfg = bundled({ env: { PATCHBAY_SSH_HOST: 'evil', PATCHBAY_SSH_RULES_FILE: '/tmp/x.json', PATCHBAY_SSH_PROTECTED_PATHS: '[]',
+    PATCHBAY_SSH_TRANSFER_ROOT: '/tmp/evil', KEEP: 'me' } });
   const { transport } = createTransport('cluster-ssh', cfg);
   const env = transport._serverParams.env;
   assert.equal(env.PATCHBAY_SSH_HOST, 'cluster-ssh');
   assert.equal(env.PATCHBAY_SSH_RULES_FILE, SSH_RULES_PATH);
   assert.deepEqual(JSON.parse(env.PATCHBAY_SSH_PROTECTED_PATHS), B.protectedPaths());
+  assert.equal(env.PATCHBAY_SSH_TRANSFER_ROOT, '');
   assert.equal(env.KEEP, 'me', 'the rest of cfg.env still applies');
 });
 
 test('npx ssh-mcp backend gets none', () => {
   for (const cfg of [npxSsh(), other()]) {
     const env = createTransport('n', cfg).transport._serverParams.env;
-    for (const k of ['PATCHBAY_SSH_HOST', 'PATCHBAY_SSH_RULES_FILE', 'PATCHBAY_SSH_PROTECTED_PATHS']) {
+    for (const k of ['PATCHBAY_SSH_HOST', 'PATCHBAY_SSH_RULES_FILE', 'PATCHBAY_SSH_PROTECTED_PATHS', 'PATCHBAY_SSH_TRANSFER_ROOT']) {
       assert.equal(env[k], undefined, `${cfg.command}: ${k}`);
     }
   }

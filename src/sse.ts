@@ -32,6 +32,8 @@ import { rejectIfHttpRateLimited, startRateLimitSweep } from './httpRateLimit.js
 import { initMcpSessions, registerMcpTransportRoutes, closeMcpSessions, cleanupBackends, closeAnonymousSessions } from './mcpTransport.js';
 import { registerAdminRoutes } from './adminApi.js';
 import { startSshRulesWatcher } from './sshRules.js';
+import { startTransferSweep, stopTransferSweep } from './transferFolder.js';
+import { registerTransferRoutes } from './transferLinks.js';
 
 const app = express();
 
@@ -41,6 +43,10 @@ const app = express();
 app.get('/healthz', (_req, res) => {
   res.set('Cache-Control', 'no-store').json({ status: 'ok' });
 });
+// PUT|GET /transfer/<token>: one-time links to the transfer folder (transferLinks.ts).
+// Before every other route and body parser: the token is the credential, and the
+// upload body is streamed to disk as it arrives.
+registerTransferRoutes(app);
 const expressServer = http.createServer(app);
 // Node closes a connection 5 s after its last response, also when the next request
 // is already on its way but nothing of it has been received yet. On Windows (127.0.0.1)
@@ -48,6 +54,9 @@ const expressServer = http.createServer(app);
 // first byte arrived, so such a save was cut off just before it would have worked.
 const KEEP_ALIVE_MS = 20_000;
 expressServer.keepAliveTimeout = KEEP_ALIVE_MS;
+// Node cuts off a request that takes longer than 5 minutes to arrive: too short for a
+// large file over a slow line (transferLinks.ts cuts off a stalled one itself).
+expressServer.requestTimeout = 60 * 60 * 1000;
 
 await initMcpSessions();
 
@@ -62,6 +71,8 @@ logger.log(collapseToolsConfigSummary());
 logger.log(pinsConfigSummary());
 
 startRateLimitSweep();
+// Files in the transfer folder go after 24 hours (transferFolder.ts); no-op without one.
+startTransferSweep();
 // Audits hand edits of ssh_rules.json and tells the onSshRulesChanged listeners
 // (the admin SSE feed subscribes in adminApi.ts); nothing more to do here.
 const stopSshRulesWatcher = startSshRulesWatcher(() => undefined);
@@ -136,6 +147,7 @@ else expressServer.listen(PORT, onListening);
 const shutdown = async (signal: string) => {
   logger.log(`\nReceived ${signal}. Shutting down gracefully...`);
   stopSshRulesWatcher();
+  stopTransferSweep();
   // Coalesced rate-limit counts live in memory; write them out now rather
   // than lose the tail of a throttled burst on restart. The writes are async,
   // so wait for them -- process.exit() below would otherwise drop them.

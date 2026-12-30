@@ -1114,6 +1114,42 @@ export async function registerAdminRoutes(app: Express, adminFeatures: AdminFeat
         res.json({ success: true, idleMinutes });
     });
 
+    // --- SSH settings ("ssh" in tool_policy.json, sshCallMeta.ts) ---
+    // One switch for now: commands with more than one line on the bundled
+    // ssh-mcp. Saved like the trifecta window: under the file lock, only that
+    // key changes, every other key keeps its place.
+    app.get('/admin/ssh-settings', isAuthenticated, async (req, res) => {
+        res.setHeader('Cache-Control', 'no-store');
+        const raw = await readPolicyFile();
+        if (raw !== null) res.setHeader(REVISION_HEADER, revisionOf(raw));
+        res.json({ multiLineCommands: (await currentPolicy()).ssh.multiLineCommands });
+    });
+
+    app.post('/admin/ssh-settings', isAuthenticated, async (req, res) => {
+        const multiLineCommands = req.body?.multiLineCommands;
+        if (typeof multiLineCommands !== 'boolean') {
+            return res.status(400).json({ error: '"multiLineCommands" must be true or false.' });
+        }
+        let revision: string;
+        try {
+            revision = await withFileLock(TOOL_POLICY_PATH, async () => {
+                const raw = await readPolicyFile();
+                const policy = raw === null ? {} : JSON.parse(raw);
+                const ssh = policy.ssh && typeof policy.ssh === 'object' && !Array.isArray(policy.ssh) ? policy.ssh : {};
+                const next = { ...policy, ssh: { ...ssh, multiLineCommands } };
+                compilePolicy(next);
+                await writePolicyFile(next);
+                return revisionOf(await readPolicyFile());
+            });
+        } catch (error: any) {
+            logger.error('Error saving the SSH settings:', error?.message || error);
+            return res.status(400).json({ error: `Not saved: ${error?.message || error}` });
+        }
+        logger.log(`Admin '${req.session.user?.username}' ${multiLineCommands ? 'allowed' : 'stopped'} SSH commands with more than one line.`);
+        res.setHeader(REVISION_HEADER, revision);
+        res.json({ success: true, multiLineCommands });
+    });
+
     // --- Admin locks (adminLocks.ts, in memory only) ---
     // "Allow AI rule edits": while locked, AI callers cannot change the SSH
     // rules. Both routes are isAuthenticated, which accepts only a logged-in

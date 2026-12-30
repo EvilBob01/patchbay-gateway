@@ -1,7 +1,7 @@
 import type { CommandClass, ParsedCommand, ReadOnlyRejection } from '../types.js';
 import { AWK_NAMES, readAwkInvocation, type AwkFindings } from './awk.js';
 import { matchesGrammar, type ArgGrammar } from './reader-grammar.js';
-import { rewriteAsBash, type CommandFacts, type Rewrites } from './bash-rewrite.js';
+import { programInputOf, rewriteAsBash, shellInputOf, type CommandFacts, type Rewrites } from './bash-rewrite.js';
 import {
   findNeverAllowedShellTarget,
   neverAllowedWriteLabel,
@@ -1485,6 +1485,7 @@ export function nestedCommands(command: string, speculativeOperands = true, dial
     found.push(...sqliteShellPrograms(words));
     found.push(...splitFilterPrograms(words));
     found.push(...trapActionPrograms(words));
+    found.push(...aliasValuePrograms(words));
     for (const { program } of programsPastOptions(words)) found.push(program);
   }
 
@@ -1915,6 +1916,23 @@ function trapActionPrograms(words: string[]): string[] {
     // With no signal after it the one operand is a signal name, not an action.
     if (words[at] === undefined || words[at + 1] === undefined) continue;
     programs.push(words[at]);
+  }
+  return programs;
+}
+
+/**
+ * Patchbay: the value of each `alias NAME=VALUE`. A shell that reads a later line runs
+ * the value in place of the name (dash and posix-mode bash always, bash after
+ * `shopt -s expand_aliases`), so the value is a command this file reads like any other.
+ */
+function aliasValuePrograms(words: string[]): string[] {
+  const programs: string[] = [];
+  for (const { index, head } of commandHeads(words)) {
+    if (head !== 'alias') continue;
+    for (const word of words.slice(index + 1)) {
+      const at = word.indexOf('=');
+      if (at > 0 && !word.startsWith('-')) programs.push(word.slice(at + 1));
+    }
   }
   return programs;
 }
@@ -2734,7 +2752,29 @@ const COMMAND_FACTS: CommandFacts = {
   // Cut at the operators first: `bash<<E` and `(bash) <<E` name one too.
   runsInput: (line) => line.split(/[\s;&|<>(){}]+/).map((word) => stripPath(unquote(word)))
     .some((name) => name === 'source' || name === '.' || resolveInterpreter(name) === SHELL || globbedNames(name, SHELL_NAMES).length > 0),
+  readsProgram: (line) => {
+    for (const segment of tokenizeSegments(line, 'posix')) {
+      const words = withoutRedirections(segment);
+      for (const { index } of commandHeads(words)) {
+        const name = stripPath(words[index]);
+        const spec = resolveInterpreter(name);
+        if (spec !== undefined && spec !== SHELL && readsProgramFromStdinAt(words, index)) return name;
+      }
+    }
+    return null;
+  },
 };
+
+/** Patchbay: the words of a command without its redirections and their targets. */
+function withoutRedirections(words: string[]): string[] {
+  const kept: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const operator = /^\d*(?:<<-?|<<<|<>|<&|>&|>>|<|>|&>>?)/.exec(words[i]);
+    if (operator === null) { kept.push(words[i]); continue; }
+    if (operator[0].length === words[i].length) i++;
+  }
+  return kept;
+}
 
 /**
  * The never-allowed answers of the decision in progress, set by `withGrammarCache`
@@ -2942,6 +2982,9 @@ function grammarCommands(command: string, dialect: ShellDialect): GrammarCommand
       const inText = substitutionsInHeredocs(command).filter((text) => !answer?.read.includes(text));
       if (inText.length > 0) answer = { ...answer, read: [...answer.read, ...inText] };
     }
+    // Patchbay: a here-document an interpreter reads as its program, as `<interpreter> <<< TEXT`.
+    const programs = rewritten === 'over' ? undefined : programInputOf.get(rewritten);
+    if (programs !== undefined) answer = { ...answer, read: [...answer.read, ...programs.filter((text) => !answer?.read.includes(text))] };
     mayRead(lexedCharacters() - before);
     grammarCache.set(key, answer);
   }
@@ -3314,6 +3357,14 @@ function scanForForbidden(
     if (below.match !== null) return { match: below.match, level: below.level, truncated: false };
     truncated ||= below.truncated;
   }
+  // Patchbay: a here-document a shell reads as its program is read as a command sent on
+  // its own is: with a backslash, in both dialects (findForbiddenMatch).
+  for (const inner of windowsReadingsOfShellInput(rewritten, dialect)) {
+    if (skip?.has(inner)) continue;
+    const below = forbiddenAnswer(inner, depth, 'windows', undefined);
+    if (below.match !== null) return { match: below.match, level: below.level, truncated: false };
+    truncated ||= below.truncated;
+  }
 
   const nested = carriedCommands(command, dialect);
   for (const inner of nested) {
@@ -3376,6 +3427,16 @@ function peeled(command: string): string[] {
     found.add(text);
   }
   return [...found];
+}
+
+/**
+ * Patchbay: the here-documents a shell reads as its program that need a second reading in
+ * the Windows dialect: those with a backslash, read so far as POSIX. A command sent by
+ * itself gets that reading (findForbiddenMatch, classifyCommand).
+ */
+function windowsReadingsOfShellInput(rewritten: Rewrites, dialect: ShellDialect): string[] {
+  if (dialect !== 'posix') return [];
+  return (shellInputOf.get(rewritten) ?? []).filter((text) => text.includes('\\'));
 }
 
 /** The never-allowed write a here-document holds, were a shell to read it: in its text, or that text as a shell rewrites it. */
@@ -4493,6 +4554,23 @@ function classifyUncached(
     if (skip?.has(inner)) continue;
     const parsed = classifyCommandInDialect(inner, depth, dialect, undefined, seen);
     if (CLASS_RANK[parsed.class] > CLASS_RANK[highest.class]) highest = parsed;
+  }
+  // Patchbay: a shell's here-document program is classed as a command sent on its own is
+  // (classifyCommandCached): the loose reading too, and with a backslash the Windows dialect.
+  const shellInput = dialect === 'posix' ? shellInputOf.get(rewritten) : undefined;
+  if (shellInput !== undefined) {
+    const looselySeen = seen ?? new Set<string>();
+    for (const inner of shellInput) {
+      if (skip?.has(inner)) continue;
+      const readings: Array<() => ParsedCommand | null> = [() => classifyLoosely(inner, depth, 'posix', looselySeen)];
+      if (inner.includes('\\')) {
+        readings.push(() => classifyCommandInDialect(inner, depth, 'windows', undefined, seen), () => classifyLoosely(inner, depth, 'windows', looselySeen));
+      }
+      for (const read of readings) {
+        const parsed = read();
+        if (parsed !== null && CLASS_RANK[parsed.class] > CLASS_RANK[highest.class]) highest = parsed;
+      }
+    }
   }
 
   // The shell's own grammar hides a command from everything above: inside a group, after

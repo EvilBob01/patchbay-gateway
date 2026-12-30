@@ -4,6 +4,7 @@ import type { ConnectionRegistry } from '../ssh/connection-registry.js';
 import type { PolicyEngine, PolicyResource } from '../policy/engine.js';
 import type { AuditStore } from '../audit/store.js';
 import { sanitizeCommand } from '../guard/sanitizer.js';
+import { multiLineAllowed } from '../patchbay/call-meta.js';
 import { KeychainLookupCancelledError, resolveSudoKeychainPassword } from '../config/credential-resolver.js';
 import { OperatorError } from '../errors.js';
 import { requestApproval } from '../guard/elicitation.js';
@@ -559,6 +560,12 @@ export function createPipeline({
      * are built by us, not the caller, so they skip caller-input sanitization.
      */
     synthetic?: boolean;
+    /**
+     * Patchbay: this tool may take several lines when the gateway allows it for the
+     * call (patchbay/call-meta.ts). Set only by run-command and destructive-command
+     * outside a session, and privileged-command.
+     */
+    multiLineTool?: boolean;
     /** Extra check on the sanitized command before policy evaluation. */
     preCheck?: (cleanCmd: string) => void;
     /** Rewrite what policy evaluates and what runs (the sudo wrapper). */
@@ -609,7 +616,9 @@ export function createPipeline({
     try {
       profileName = defaultProfileName(opts.profile);
       const profile = registry.getProfile(profileName);
-      let effective = opts.synthetic ? command : sanitizeCommand(command, profile.maxChars);
+      let effective = opts.synthetic ? command : sanitizeCommand(command, profile.maxChars, {
+        multiLine: opts.multiLineTool === true && multiLineAllowed(opts.mcpCtx),
+      });
       state.command = effective;
 
       opts.preCheck?.(effective);

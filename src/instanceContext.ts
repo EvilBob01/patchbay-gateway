@@ -3,6 +3,7 @@
 // (buildServerInstance, mcp-proxy.ts), and the helpers they share.
 import type { CallerIdentity } from './identity.js';
 import type { TrifectaConfig, TrifectaDecision } from './trifecta.js';
+import type { RequestOrigin } from './transferLinks.js';
 
 /**
  * The protocol era a request arrived in. 'legacy': the 2025-era session
@@ -42,6 +43,8 @@ export interface InstanceContext {
   identityOf(ctx: any): CallerIdentity;
   /** The transport session of a request; undefined on the 2026-07-28 path. */
   sessionOf(ctx: any): string | undefined;
+  /** Where the request came from, for a transfer link's base URL; undefined for stdio. */
+  originOf(ctx: any): RequestOrigin | undefined;
   /** The lethal-trifecta check and record, keyed for this era. */
   trifectaCheck(sessionId: string | undefined, identity: CallerIdentity, backend: string, tool: string,
     cfg: TrifectaConfig): TrifectaDecision;

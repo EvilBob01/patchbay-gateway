@@ -18,6 +18,7 @@ import type { InstanceContext } from './instanceContext.js';
 import { forwardToolCall, type ToolCallAuditCtx } from './toolCall.js';
 import { handleActivate, handleGatewayTool } from './lazyTools.js';
 import { handleSshRulesTool, sshRulesActionOf, visibleSshRulesTools } from './sshRulesTools.js';
+import { handleTransferLink, isTransferLinkName, visibleTransferLinkTool } from './transferLinks.js';
 
 // Cosmetic admin-UI layout, reused here as the canonical tool ordering.
 const UI_LAYOUT_PATH = configPath('ui_layout.json');
@@ -145,6 +146,8 @@ export function registerToolHandlers(server: Server, inst: InstanceContext): voi
 
     // The SSH rule tools (sshRulesTools.ts), for callers the policy allows them.
     for (const tool of visibleSshRulesTools(policy, identity)) collected.push({ key: tool.name, tool });
+    // The transfer link tool (transferLinks.ts), where it can work and the policy allows it.
+    for (const tool of visibleTransferLinkTool(policy, identity, inst.originOf(ctx))) collected.push({ key: tool.name, tool });
 
     // Deterministic ordering: admin-defined layout first, then anything else
     // alphabetically. Plain code-unit compare (not localeCompare) so the result
@@ -212,6 +215,8 @@ export function registerToolHandlers(server: Server, inst: InstanceContext): voi
           ? await handleGatewayTool(inst, gatewayAction, request, audit, identity, sessionId, ctx)
           : sshRulesAction !== undefined
             ? await handleSshRulesTool(sshRulesAction, request.params.arguments, identity, audit)
+          : isTransferLinkName(toolName)
+            ? await handleTransferLink(request.params.arguments, identity, inst.originOf(ctx), audit)
           : await forwardToolCall(inst, request, audit, identity, sessionId, ctx);
       // A backend can report failure in-band via isError rather than throwing.
       const inBandError = result?.isError === true;

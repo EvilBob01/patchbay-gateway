@@ -35,8 +35,14 @@
 //       "alice": { "allow": ["forgejo/*"] },
 //       "bob":   { "role": "readonly", "deny": ["billing/*"] }
 //     },
-//     "toolClass": { "read": ["hv/get_*", "hv/list_*"], "write": ["hv/get_secret"] }
+//     "toolClass": { "read": ["hv/get_*", "hv/list_*"], "write": ["hv/get_secret"] },
+//     "ssh": { "multiLineCommands": true }
 //   }
+//
+// "ssh" holds settings for servers on the bundled ssh-mcp (sshCallMeta.ts).
+// "multiLineCommands" (default false) lets run-command, destructive-command and
+// privileged-command hold several lines; the SSH rules check every line.
+// Never put such keys inside "users": older versions reject unknown keys there.
 //
 // "toolClass" sorts tools into read and write for the gateway's call_read /
 // call_write meta-tools (lazy.ts). A tool is read only if a "read" pattern or
@@ -67,6 +73,7 @@ import { configPath } from './paths.js';
 import type { CallerIdentity } from './identity.js';
 import { compileTrifecta, DEFAULT_TRIFECTA, type TrifectaConfig } from './trifecta.js';
 import { GATEWAY_PREFIX } from './lazy.js';
+import { compileSshSettings, DEFAULT_SSH_SETTINGS, type SshSettings } from './sshCallMeta.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const TOOL_POLICY_PATH = process.env.MCP_TOOL_POLICY_PATH
@@ -165,6 +172,12 @@ export interface CompiledPolicy {
    * annotations. Unknown is write.
    */
   classifyTool(backend: string, tool: string, annotations?: { readOnlyHint?: unknown } | null): ToolClassDecision;
+  /**
+   * The "ssh" section: settings for servers on the bundled ssh-mcp, passed
+   * per call (sshCallMeta.ts). All off when the section or the file is absent,
+   * and when the file is invalid.
+   */
+  ssh: SshSettings;
 }
 
 /** The backend's own hint only; used when there is no "toolClass" section. */
@@ -246,6 +259,7 @@ export const NO_POLICY: CompiledPolicy = Object.freeze({
   decideBackend: (): AuthzDecision => ({ allowed: true, rule: 'none', reason: 'no tool policy configured' }),
   trifecta: DEFAULT_TRIFECTA,
   classifyTool: (_b: string, _t: string, annotations?: { readOnlyHint?: unknown } | null) => classifyByHint(annotations),
+  ssh: DEFAULT_SSH_SETTINGS,
 });
 
 /** Unreadable/invalid file: nobody gets anything until it is fixed. */
@@ -256,6 +270,7 @@ const denyAllPolicy = (why: string): CompiledPolicy => ({
   decideBackend: () => ({ allowed: false, rule: 'invalid-policy', reason: `tool policy is invalid: ${why}` }),
   trifecta: DEFAULT_TRIFECTA,
   classifyTool: () => ({ toolClass: 'write', source: 'invalid-policy' }),
+  ssh: DEFAULT_SSH_SETTINGS,
 });
 
 /**
@@ -284,6 +299,7 @@ export function compilePolicy(raw: unknown): CompiledPolicy {
   const dflt = file.default !== undefined ? compileRule('default', file.default, roles, false) : ALLOW_ALL_RULE;
   const staticRule = file.static !== undefined ? compileRule('static', file.static, roles, false) : undefined;
   const trifecta = compileTrifecta(file.trifecta);
+  const ssh = compileSshSettings(file.ssh);
 
   let classRead: Matcher[] = [];
   let classWrite: Matcher[] = [];
@@ -310,6 +326,7 @@ export function compilePolicy(raw: unknown): CompiledPolicy {
   return {
     configured: true,
     trifecta,
+    ssh,
     classifyTool(backend, tool, annotations) {
       // An explicit write rule beats everything, so a backend cannot promote its
       // own tools to read; then an explicit read rule; then the backend's hint.

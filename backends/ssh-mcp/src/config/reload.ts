@@ -23,7 +23,7 @@ export interface ReloadDeps {
    * The object the transfer tools read. `transferRoot` is written only none → some;
    * `sshConfig` is replaced on every applied reload, so the gate follows the ssh config read.
    */
-  localPath: { transferRoot?: string; sshConfig?: readonly SshConfigExclusion[] };
+  localPath: { transferRoot?: string; sshConfig?: readonly SshConfigExclusion[]; fixedByGateway?: boolean };
   startup: LoadedConfig;
 }
 
@@ -235,7 +235,8 @@ export class ConfigReloader {
       const { registry, policy, localPath } = this.deps;
       policy.replaceRules(compiled);
       const applied = registry.applyConfig(next);
-      if (localPath.transferRoot === undefined && next.defaults.transferRoot !== undefined) {
+      // Patchbay: a root the gateway set is not the config's to change.
+      if (!localPath.fixedByGateway && localPath.transferRoot === undefined && next.defaults.transferRoot !== undefined) {
         localPath.transferRoot = next.defaults.transferRoot;
       }
       localPath.sshConfig = sshConfigExclusions;
@@ -308,7 +309,7 @@ export class ConfigReloader {
 
     const before = this.deps.localPath.transferRoot;
     const after = next.defaults.transferRoot;
-    if (before !== undefined && after !== before) {
+    if (!this.deps.localPath.fixedByGateway && before !== undefined && after !== before) {
       throw new ReloadRefusedError(
         after === undefined
           ? 'defaults.transferRoot was removed; that needs a restart, since a transfer in flight holds the old root.'

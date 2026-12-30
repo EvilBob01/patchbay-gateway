@@ -7,5 +7,6 @@
   "users": {
     "example-operator": { "allow": ["example-server/*"] },
     "example-auditor": { "role": "readonly", "deny": ["example-billing/*"] }
-  }
+  },
+  "ssh": { "multiLineCommands": false }
 }

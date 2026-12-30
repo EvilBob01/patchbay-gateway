@@ -30,6 +30,7 @@ import { UNKNOWN_IDENTITY, type CallerIdentity } from './identity.js';
 import { clearSessionTrifecta } from './trifecta.js';
 import { logger } from './logger.js';
 import { mcpMaxBodyBytes, createMcpBodyParser } from './bodyLimits.js';
+import { originFromRequest } from './transferLinks.js';
 
 /**
  * What the transport needs from the rest of the gateway, per request. Each
@@ -261,7 +262,7 @@ export function registerMcpTransportRoutes(app: Express, deps: McpTransportDeps)
 
       // Bind the caller to this session, so request handlers can attribute calls
       // to it via extra.sessionId.
-      setSessionIdentity(currentSessionId, reqIdentity);
+      setSessionIdentity(currentSessionId, reqIdentity, originFromRequest(req));
 
       currentTransport.onerror = (err: any) => {
         logger.error(`[${clientId}] SSE transport error for session ${currentSessionId}: ${err?.stack || err?.message || err}`);
@@ -351,7 +352,7 @@ export function registerMcpTransportRoutes(app: Express, deps: McpTransportDeps)
       }
       if (!legacy) {
         logger.log(`[${clientId}] /mcp: 2026-07-28 request (${(req.body as any)?.method ?? req.method}); stateless.`);
-        (req as any).auth = modernAuthInfo({ identity: reqIdentity, clientIp: req.ip || req.socket.remoteAddress });
+        (req as any).auth = modernAuthInfo({ identity: reqIdentity, clientIp: req.ip || req.socket.remoteAddress, origin: originFromRequest(req) });
         await modernNodeHandler(req as any, res, req.body);
         return;
       }
@@ -375,7 +376,7 @@ export function registerMcpTransportRoutes(app: Express, deps: McpTransportDeps)
         return;
       }
       logger.log(`[${clientId}] /mcp: Using existing transport for Mcp-Session-Id: ${clientProvidedSessionId}`);
-      setSessionIdentity(clientProvidedSessionId, reqIdentity);
+      setSessionIdentity(clientProvidedSessionId, reqIdentity, originFromRequest(req));
       touchSession(clientProvidedSessionId); // keep the idle sweep from reaping an active session
     } else {
       // No Mcp-Session-Id from client, or it's an InitializeRequest that might not have one yet.
@@ -400,7 +401,7 @@ export function registerMcpTransportRoutes(app: Express, deps: McpTransportDeps)
                   // Bound against the FINAL id only. Nothing is ever registered
                   // against the temp id, so the remap below cannot orphan an
                   // identity entry.
-                  setSessionIdentity(finalSessionId, reqIdentity);
+                  setSessionIdentity(finalSessionId, reqIdentity, originFromRequest(req));
 
                   // Keep the per-session server registry in step with the transport map.
                   // The instance was registered under the temp ID at connect time,

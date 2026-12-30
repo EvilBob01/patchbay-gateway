@@ -80,7 +80,10 @@ role and, where it is on, approval) and through the gateway's tool policy.
 There are two kinds:
 
 - **`command`** refuses a command that matches a regular expression. All patterns
-  together get 250 ms per command; if that runs out, the command is refused.
+  together get 250 ms per command; if that runs out, the command is refused. A pattern
+  matches only the text as sent: it does not see through quotes or backslashes, so
+  `t''erraform destroy` gets past `terraform\s+destroy`. Use it to catch mistakes, not
+  to stop someone who means to get round it.
 - **`write-path`** protects a file or folder. It refuses any command that is not
   read-only and names the path, something in it or a folder above it, and SFTP uploads
   there. Everyday reads still work: `cat /srv/app/x | grep a | head`.
@@ -182,6 +185,47 @@ The gateway checks for hand edits every 3 seconds. A broken, missing or unreadab
 recorded once two checks in a row found it that way, since an editor may still be saving it.
 **A hand edit made while the gateway is stopped is not recorded:** the file found at the start
 is the starting point.
+
+## Commands with more than one line
+
+Off by default. The switch at the top of the tab, **Allow commands with more than one
+line**, saves `"ssh": { "multiLineCommands": true }` in `tool_policy.json` (see
+[configuration.md](configuration.md#ssh-section)). Then `run-command`,
+`destructive-command` and `privileged-command` accept a script of several lines, and the
+rules check every line, as they check `a; b`. A here-document fed to a shell
+(`sh <<'EOF'`) is checked like a command of its own. `read-command` and commands in a
+session stay single-line. With the switch off, a line break is refused and the AI is told
+to upload the script with `sftp-upload` and run it by path.
+
+## Moving files
+
+`sftp-upload-file` and `sftp-download-file` copy between a server and a folder on the
+*gateway*. The gateway makes that folder, `PATCHBAY_TRANSFER_DIR` (default
+`/var/lib/patchbay/transfer`, mode 0700), and gives each caller a folder of their own
+inside it. `localPath` is a file name in the caller's own folder, such as `build.tar.gz`
+or `logs/app.log`; a path that leads out of it, or a path on the caller's own computer,
+is refused with an explanation. One caller never sees another's files.
+
+- Limits: 256 MiB a file, 2 GiB a caller, and at least 1 GiB of disk left free.
+- Files are removed after 24 hours.
+- To get a file from or to the computer the AI runs on, the AI calls
+  `patchbay__transfer_link` (`direction`: `upload` or `download`, and the file name). It
+  gets a link and a `curl` command to run on that computer. A link works once, for one
+  file, for 10 minutes. This needs an AI app that can run commands on the computer, such
+  as Claude Code; others can still send text files with `sftp-upload`.
+- The link's address is `PATCHBAY_PUBLIC_URL`, else the address the client used. Over
+  stdio there is no link tool.
+- The tool policy decides who may use the link tool, as `patchbay/transfer_link`, and the
+  two file tools, as for any other tool. The link tool is a write tool: `call_read`
+  refuses it.
+- Every link and transfer is in the audit log (`"event": "transfer"`): who, which file,
+  how many bytes. Never the link or the file's contents.
+- Behind a reverse proxy, let `/transfer/` take bodies of 256 MiB and long uploads. Turn off
+  logging of that path if you can: the link is in the address, though it works only once.
+- A link already given out works until it is used or its 10 minutes are over, also when the
+  caller loses access meanwhile.
+- On a Windows gateway there is no folder, and the two tools and the link tool are not
+  offered.
 
 ## 3D map
 

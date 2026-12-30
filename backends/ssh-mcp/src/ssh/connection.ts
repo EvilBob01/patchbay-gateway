@@ -406,8 +406,7 @@ export class SSHConnection {
    * classified is never the string that carries the `&&`.
    */
   private applyWorkdir(command: string): string {
-    if (!this.profile.workdir) return command;
-    return `cd ${shellSingleQuote(this.profile.workdir)} && ${command}`;
+    return withWorkdir(this.profile.workdir, command);
   }
 
   async exec(rawCommand: string, opts: ExecOpts = {}): Promise<CommandResult> {
@@ -644,4 +643,15 @@ export class SSHConnection {
       lastActivity: this.lastActivity,
     };
   }
+}
+
+/**
+ * Patchbay: the command run in the profile's working folder. A single line keeps
+ * upstream's `cd <dir> && <command>`. With several lines `&&` would guard only the
+ * first, so a failed `cd` ends the shell before any line runs.
+ */
+export function withWorkdir(workdir: string | undefined, command: string): string {
+  if (!workdir) return command;
+  if (command.includes('\n')) return `cd ${shellSingleQuote(workdir)} || exit\n${command}`;
+  return `cd ${shellSingleQuote(workdir)} && ${command}`;
 }

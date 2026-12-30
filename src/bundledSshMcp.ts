@@ -10,6 +10,7 @@ import { AUDIT_DIR } from './audit.js';
 import { logger } from './logger.js';
 import { CONFIG_DIR, configPath, workingConfigPath } from './paths.js';
 import { isSshMcpBackend } from './sshPolicy.js';
+import { transferRoot } from './transferFolder.js';
 import { visibleText } from './visibleText.js';
 
 /** The gateway install root: the parent of build/, where this module runs from. */
@@ -38,7 +39,7 @@ export const SSH_RULES_PATH = configPath('ssh_rules.json');
 export const GATEWAY_ENV_FILE = '/etc/patchbay-gateway.env';
 
 /** The env vars the gateway sets for a bundled ssh-mcp. */
-export const BUNDLED_ENV_KEYS = ['PATCHBAY_SSH_RULES_FILE', 'PATCHBAY_SSH_HOST', 'PATCHBAY_SSH_PROTECTED_PATHS'] as const;
+export const BUNDLED_ENV_KEYS = ['PATCHBAY_SSH_RULES_FILE', 'PATCHBAY_SSH_HOST', 'PATCHBAY_SSH_PROTECTED_PATHS', 'PATCHBAY_SSH_TRANSFER_ROOT'] as const;
 
 const isWin = process.platform === 'win32';
 const pathKey = (p: string) => (isWin ? p.toLowerCase() : p);
@@ -180,6 +181,9 @@ export function bundledEnv(name: string, _conf?: unknown): Record<string, string
     PATCHBAY_SSH_RULES_FILE: SSH_RULES_PATH,
     PATCHBAY_SSH_HOST: name,
     PATCHBAY_SSH_PROTECTED_PATHS: JSON.stringify(protectedPaths()),
+    // The transfer folder (transferFolder.ts), or empty when there is none, so a
+    // value from mcp_server.json never reaches ssh-mcp.
+    PATCHBAY_SSH_TRANSFER_ROOT: transferRoot() ?? '',
   };
 }
 

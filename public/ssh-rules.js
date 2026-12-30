@@ -881,6 +881,7 @@
         renderJson();
         renderDock();
         renderLock();
+        renderSettings();
         renderRefused();
         if (state.saving) setBusy(true);
         restoreFocus(focus);
@@ -1273,6 +1274,71 @@
         else window.loadLocksBadge({ keep: true });
     }
 
+    // ------------------------------------------------------------ SSH settings
+    //
+    // "ssh" in tool_policy.json: one switch, commands with more than one line.
+    // It shows what the file says; a failed save leaves the saved state shown.
+
+    let settings = null; // {multiLineCommands} as saved; null: not loaded
+    let settingsSeq = 0;
+
+    /** Draw the switch; `problem`: the line under it ('' clears it, null keeps it). */
+    function renderSettings(problem = null) {
+        const toggle = $('ssh-settings-multiline');
+        if (!toggle) return;
+        toggle.checked = settings?.multiLineCommands === true;
+        // Like the lock: with an invalid rules file it can still be turned off, not on.
+        toggle.disabled = settings === null || (!settings.multiLineCommands && !editable());
+        if (problem !== null) $('ssh-settings-error').textContent = problem;
+    }
+
+    async function loadSettings() {
+        const seq = ++settingsSeq;
+        try {
+            const { response, body } = await window.adminRequest('/admin/ssh-settings');
+            if (seq !== settingsSeq) return;
+            if (response.ok && typeof body?.multiLineCommands === 'boolean') {
+                settings = { multiLineCommands: body.multiLineCommands };
+                renderSettings('');
+                return;
+            }
+            settings = null;
+            renderSettings(`The setting could not be read (HTTP ${response.status}).`);
+        } catch (e) {
+            if (seq !== settingsSeq) return;
+            settings = null;
+            renderSettings(`The setting could not be read: ${e.message}.`);
+        }
+    }
+
+    async function changeSettings() {
+        const toggle = $('ssh-settings-multiline');
+        const multiLineCommands = toggle.checked;
+        const seq = ++settingsSeq;
+        toggle.disabled = true;
+        let problem;
+        try {
+            const { response, body } = await window.adminRequest('/admin/ssh-settings', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ multiLineCommands }),
+            });
+            if (seq !== settingsSeq) return;
+            if (response.ok && typeof body?.multiLineCommands === 'boolean') {
+                settings = { multiLineCommands: body.multiLineCommands };
+                $('ssh-settings-state').textContent = 'Saved.';
+                renderSettings('');
+                return;
+            }
+            problem = response.status === 401 ? 'Not saved: your session has ended. Sign in again.'
+                : `Not saved: ${visible(body?.error ?? `HTTP ${response.status}`)}`;
+        } catch (e) {
+            if (seq !== settingsSeq) return;
+            problem = `It is not known whether the setting was saved: ${e.message}.`;
+        }
+        $('ssh-settings-state').textContent = '';
+        renderSettings(problem);
+    }
+
     // ---------------------------------------------------------------- server saves
 
     /** What a server save did to the rules file (`sshRulesCleanup`), as one sentence; '' for nothing. */
@@ -1297,6 +1363,7 @@
 
     /** The tab was opened: show what is saved now, without touching unsaved edits. */
     async function open() {
+        loadSettings();
         if (!state.saving) await load({ auto: true });
     }
 
@@ -1311,6 +1378,11 @@
         closePrompt?.();
         state = initialState();
         lockProblem = null;
+        settingsSeq++;
+        settings = null;
+        renderSettings('');
+        const settingsState = $('ssh-settings-state');
+        if (settingsState) settingsState.textContent = '';
         window.hideLocksBadge();
         for (const id of ['ssh-rules-banners', 'ssh-rules-layers', 'ssh-rules-form', 'ssh-rules-table', 'ssh-rules-hosts', 'ssh-rules-dock']) $(id)?.replaceChildren();
         const area = $('ssh-rules-json-text');
@@ -1322,6 +1394,7 @@
     }
 
     $('ssh-rules-lock-toggle')?.addEventListener('change', changeLock);
+    $('ssh-settings-multiline')?.addEventListener('change', changeSettings);
     $('ssh-rules-json-save')?.addEventListener('click', saveJson);
     $('ssh-rules-json-text')?.addEventListener('input', (e) => {
         if (state.json) state.json.text = e.target.value;

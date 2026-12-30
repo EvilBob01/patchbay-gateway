@@ -53,7 +53,11 @@ export function registerCommandTools(
       mcpCtx: ServerContext,
     ) => runAudited(
       command,
-      { toolName, failureClass: 'safe', profile, session, mcpCtx, approvalExtra: { tty: tty ?? false }, resource: { ownShell: !session } },
+      {
+        toolName, failureClass: 'safe', profile, session, mcpCtx, approvalExtra: { tty: tty ?? false }, resource: { ownShell: !session },
+        // Patchbay: several lines only in a shell of its own, never into a shared session.
+        multiLineTool: !session,
+      },
       async (rt) => {
         // A session run keeps the caller's shell state; a plain exec does not.
         let audited: CommandResult;
@@ -98,6 +102,7 @@ export function registerCommandTools(
         {
           toolName: 'privileged-command',
           failureClass: 'privileged',
+          multiLineTool: true,
           profile,
           mcpCtx,
           resource: { ownShell: true },
