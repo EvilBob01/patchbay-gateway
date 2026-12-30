@@ -23,6 +23,7 @@ import path from 'path';
 import { pipeline } from 'stream/promises';
 import { recordTransfer } from './audit.js';
 import { currentActiveServersConfig, currentSeparator } from './backends.js';
+import { liftBodyDeadline } from './bodyDeadline.js';
 import { isBundledSshMcp } from './bundledSshMcp.js';
 import { installerBaseUrl } from './clientInstaller.js';
 import type { CallerIdentity } from './identity.js';
@@ -79,6 +80,12 @@ const hashToken = (token: string) => createHash('sha256').update(token, 'utf8').
 
 function dropExpired(now: number): void {
   for (const [k, l] of links) if (l.expiresAt <= now) links.delete(k);
+}
+
+/** Forget the links of an account that was deleted. */
+export function dropLinksOf(identity: CallerIdentity): void {
+  const folder = callerFolder(identity);
+  for (const [k, l] of links) if (callerFolder(l.identity) === folder) links.delete(k);
 }
 
 /** Tests only: forget every link. */
@@ -187,6 +194,8 @@ async function receive(link: Link, req: Request, res: Response): Promise<void> {
   // A sender that stops sending is cut off; a slow one is not. Set before the first
   // await, so a sender that stalls while the folder is checked is cut off too.
   req.setTimeout(uploadIdleMs, () => req.destroy());
+  // A large file over a slow line may take longer than other requests (bodyDeadline.ts).
+  const restoreDeadline = liftBodyDeadline(req);
   try {
     // Room for the whole upload is held until it is over: the declared size, else the largest.
     const holding = declared ?? maxFileBytes;
@@ -208,6 +217,7 @@ async function receive(link: Link, req: Request, res: Response): Promise<void> {
     }
   } finally {
     req.setTimeout(0);
+    restoreDeadline();
   }
 }
 

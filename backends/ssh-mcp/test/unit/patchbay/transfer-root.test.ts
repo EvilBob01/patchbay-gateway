@@ -4,12 +4,12 @@
  * PATCHBAY_SSH_HOST set and no root the two file tools are not offered; without
  * either variable, the config decides, as upstream.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { McpServer } from '@modelcontextprotocol/server';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { registerTools } from '../../../src/tools/registry.js';
 import { DEFAULT_RULES, PolicyEngine } from '../../../src/policy/engine.js';
-import { transferRootFor } from '../../../src/patchbay/transfer-root.js';
+import { GATEWAY_MAX_FILE_BYTES, fileTransferLimit, transferRootFor } from '../../../src/patchbay/transfer-root.js';
 import type { LocalPathContext } from '../../../src/tools/local-path.js';
 
 const FILE_TOOLS = ['sftp-download-file', 'sftp-upload-file'];
@@ -97,6 +97,43 @@ describe.skipIf(process.platform === 'win32')('the file tools under the gateway 
       expect(file.size).toBe(5);
       await file.handle.close();
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+// The gateway holds room for its largest file; a profile's own limit may be lower, never higher.
+describe('the largest file under the gateway', () => {
+  it('is the gateway\'s, whatever the profile allows; without the gateway the profile decides', () => {
+    const gateway = transferRootFor(undefined, { PATCHBAY_SSH_HOST: 'web01', PATCHBAY_SSH_TRANSFER_ROOT: '/r' });
+    expect(fileTransferLimit(gateway, 10 * GATEWAY_MAX_FILE_BYTES)).toBe(GATEWAY_MAX_FILE_BYTES);
+    expect(fileTransferLimit(gateway, 1000)).toBe(1000);
+    expect(fileTransferLimit(transferRootFor('/srv/cfg', {}), 10 * GATEWAY_MAX_FILE_BYTES)).toBe(10 * GATEWAY_MAX_FILE_BYTES);
+  });
+
+  it.skipIf(process.platform === 'win32')('is what both file tools hand to the SFTP client', async () => {
+    const { mkdtempSync, writeFileSync, chmodSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const path = await import('node:path');
+    const { createHarness } = await import('../tools/harness.js');
+    const { SftpClient } = await import('../../../src/ssh/sftp.js');
+    const root = mkdtempSync(path.join(tmpdir(), 'pb-cap-'));
+    const limits: number[] = [];
+    const stop = new Error('stop here');
+    const down = vi.spyOn(SftpClient.prototype, 'downloadFile').mockImplementation(async (_p: any, _s: any, opts: any) => { limits.push(opts.maxBytes); throw stop; });
+    const up = vi.spyOn(SftpClient.prototype, 'uploadFile').mockImplementation((async (...args: any[]) => { limits.push(args.find((a) => a?.maxBytes !== undefined).maxBytes); throw stop; }) as any);
+    chmodSync(root, 0o700);
+    writeFileSync(path.join(root, 'a.txt'), 'hello');
+    const h = await createHarness({ role: 'admin', approvalPolicy: 'auto', transferMaxBytes: 10 * GATEWAY_MAX_FILE_BYTES } as any,
+      { localPath: { transferRoot: root, fixedByGateway: true } });
+    try {
+      await h.client.callTool({ name: 'sftp-download-file', arguments: { remotePath: '/tmp/a', localPath: 'b.txt' } });
+      await h.client.callTool({ name: 'sftp-upload-file', arguments: { localPath: 'a.txt', remotePath: '/tmp/a' } });
+      expect(limits).toEqual([GATEWAY_MAX_FILE_BYTES, GATEWAY_MAX_FILE_BYTES]);
+    } finally {
+      await h.close();
+      down.mockRestore();
+      up.mockRestore();
       rmSync(root, { recursive: true, force: true });
     }
   });

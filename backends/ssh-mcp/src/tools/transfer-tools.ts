@@ -15,7 +15,7 @@ import {
 import { syntheticSuccess, textResult } from './results.js';
 import type { ToolDeps, Pipeline } from './pipeline.js';
 import { gatedTool } from './gated-tool.js';
-import { GATEWAY_FILE_TOOL_TEXT } from '../patchbay/transfer-root.js';
+import { GATEWAY_FILE_TOOL_TEXT, fileTransferLimit } from '../patchbay/transfer-root.js';
 
 /**
  * Upper bound on `maxEntries`, independent of what the caller asks for.
@@ -317,7 +317,7 @@ export function registerTransferTools(
           preCheck: () => { sanitizeRemotePath(remotePath); checkMode(mode); },
         },
         async (rt) => {
-          const maxBytes = rt.conn.profile.transferMaxBytes;
+          const maxBytes = fileTransferLimit(ctx, rt.conn.profile.transferMaxBytes);
           // Refined through `onResolved`, which the gate fires after confining
           // the path and before it stats or opens anything. Refining after the
           // call returned covered only the success path — every refusal the gate
@@ -334,7 +334,7 @@ export function registerTransferTools(
             if (local.size > maxBytes) {
               throw new ProtocolError(
                 ProtocolErrorCode.InvalidParams,
-                `Local file is ${local.size} bytes, over this profile's ${maxBytes} byte transfer limit`,
+                `Local file is ${local.size} bytes, over the ${maxBytes} byte transfer limit`,
               );
             }
             const bytes = await new SftpClient(rt.conn).uploadFile(
@@ -403,7 +403,7 @@ export function registerTransferTools(
               remotePath,
               download.createStream(),
               {
-                maxBytes: rt.conn.profile.transferMaxBytes,
+                maxBytes: fileTransferLimit(ctx, rt.conn.profile.transferMaxBytes),
                 idleTimeoutMs: rt.conn.profile.transferTimeoutMs,
                 abortSignal: rt.abortSignal,
               },

@@ -19,6 +19,14 @@ export function transferRootFor(configured: string | undefined, env: NodeJS.Proc
   return { transferRoot: configured, fixedByGateway: false };
 }
 
+/** The gateway's largest file: MAX_FILE_BYTES in its src/transferFolder.ts, which holds room for one download of this size. */
+export const GATEWAY_MAX_FILE_BYTES = 268_435_456;
+
+/** The largest file the two file tools move: the profile's limit, and under the gateway never more than the gateway's. */
+export function fileTransferLimit(ctx: { fixedByGateway?: boolean }, profileLimit: number): number {
+  return ctx.fixedByGateway ? Math.min(profileLimit, GATEWAY_MAX_FILE_BYTES) : profileLimit;
+}
+
 /**
  * Under the gateway, the two file tools say what `localPath` is there: a file name in
  * the caller's own transfer folder. Without the gateway, upstream's words stand.

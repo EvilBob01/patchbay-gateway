@@ -51,6 +51,38 @@ test('callerFolder: user- or static- and 16 hex digits; none for unknown and ano
   assert.equal(F.callerFolder({ kind: 'anonymous', username: 'anonymous', source: 'none' }), null);
 });
 
+test('callerFolder: an account made again under the same name gets a folder of its own', () => {
+  const first = who('dave', { createdAt: '2026-12-01T00:00:00.000Z' });
+  const again = who('dave', { createdAt: '2026-12-02T00:00:00.000Z' });
+  assert.match(F.callerFolder(first), /^user-[0-9a-f]{16}$/);
+  assert.notEqual(F.callerFolder(first), F.callerFolder(again));
+  assert.equal(F.callerFolder(first), F.callerFolder({ ...first, collapseTools: true }), 'the same account keeps it');
+});
+
+test('names: the gateway takes and refuses the same characters as the bundled ssh-mcp', async () => {
+  const { PATH_CONTROL_CHARS } = await import('../backends/ssh-mcp/build/guard/sanitizer.js');
+  const refused = (name) => {
+    // Without a root every name ends in an error; this one means the name itself passed.
+    try { F.resolveTransferName(alice, name); return false; } catch (e) { return !/has no transfer folder/.test(e.message); }
+  };
+  const differ = [];
+  for (let c = 0; c <= 0xffff; c++) {
+    const ch = String.fromCharCode(c);
+    // Not a character of a name (path separators, drive colon), or half of a pair (below).
+    if ('/\\:'.includes(ch) || (c >= 0xd800 && c <= 0xdfff)) continue;
+    if (refused(`a${ch}b`) !== PATH_CONTROL_CHARS.test(ch)) differ.push(`U+${c.toString(16)}`);
+  }
+  assert.deepEqual(differ, []);
+  assert.equal(refused('a\u{1f468}\u200d\u{1f4bb}.txt'), false, 'an emoji joined with U+200D');
+  // Half a pair has no UTF-8 form: two such names would be one file on disk.
+  for (const half of ['a\ud800b', 'a\udc00', '\udc00\ud800']) assert.equal(refused(half), true, JSON.stringify(half));
+});
+
+test('the gateway and the bundled ssh-mcp have the same largest file', async () => {
+  const { GATEWAY_MAX_FILE_BYTES } = await import('../backends/ssh-mcp/build/patchbay/transfer-root.js');
+  assert.equal(GATEWAY_MAX_FILE_BYTES, F.MAX_FILE_BYTES);
+});
+
 test('resolveTransferName refuses anything but a plain name in the caller folder', () => {
   for (const bad of ['..', 'a/../../b', '/etc/passwd', 'C:\\Users\\x\\a', '\\\\srv\\a', '', 'a\u0000b', 'x'.repeat(201),
     './a', 'a//b', 'a/', ' a', 'a\u202eb', 42, undefined]) {

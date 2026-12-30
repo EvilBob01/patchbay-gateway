@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.5.1 (2026-12-30)
+
+Fixes to 1.5.0's file transfers, found in an outside review.
+
+### Fixed
+
+- **A new user no longer gets the files of a deleted user with the same name.** The transfer
+  folder went by the user's name alone, so an account deleted and made again within 24 hours
+  of a transfer could read the old one's files. Each account now has a folder of its own, and
+  deleting a user on the Users tab removes their files and open links. Files that are in the
+  folder during the upgrade can't be reached afterwards and are removed after 24 hours.
+- **Upload links and the SSH file tools accept the same file names.** A link took some
+  names with invisible characters that `sftp-upload-file` then refused, and refused names
+  with joined emoji that it takes.
+- **The 256 MiB limit holds for every host**, also when a host's own ssh-mcp config sets a
+  higher `transferMaxBytes`.
+- **Only file uploads may take up to an hour to arrive.** 1.5.0 allowed that for every
+  request; the others are back to 5 minutes.
+
 ## 1.5.0 (2026-12-30)
 
 ### Added

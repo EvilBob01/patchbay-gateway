@@ -206,8 +206,9 @@ inside it. `localPath` is a file name in the caller's own folder, such as `build
 or `logs/app.log`; a path that leads out of it, or a path on the caller's own computer,
 is refused with an explanation. One caller never sees another's files.
 
-- Limits: 256 MiB a file, 2 GiB a caller, and at least 1 GiB of disk left free.
-- Files are removed after 24 hours.
+- Limits: 256 MiB a file (also where a host's own ssh-mcp config allows more), 2 GiB a caller, and at least 1 GiB of disk left free.
+- Files are removed after 24 hours, and when their user is deleted on the Users tab. A new
+  user with the same name starts with an empty folder.
 - To get a file from or to the computer the AI runs on, the AI calls
   `patchbay__transfer_link` (`direction`: `upload` or `download`, and the file name). It
   gets a link and a `curl` command to run on that computer. A link works once, for one

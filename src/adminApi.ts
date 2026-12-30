@@ -46,6 +46,8 @@ import { visibleText } from './visibleText.js';
 import { parseClientConfig, defaultImportContext, maskCandidate, storePreview, takePreview, dropPreview, applySelections } from './importConfig.js';
 import { addUserToken, revokeUserToken, mountAdminSession, isAuthenticated, registerAdminLoginRoutes } from './httpAuth.js';
 import { registerClientInstallerRoute } from './clientInstaller.js';
+import { removeCallerFolder } from './transferFolder.js';
+import { dropLinksOf } from './transferLinks.js';
 import { createAdminBodyParsers, createSshRulesBodyParser } from './bodyLimits.js';
 import { registerInstallRunnerRoute } from './adminInstallRunner.js';
 import { readLocks, setAiRuleEdits, onLocksChanged, AdminLockValidationError } from './adminLocks.js';
@@ -1012,6 +1014,12 @@ export async function registerAdminRoutes(app: Express, adminFeatures: AdminFeat
             const remaining = users.filter(u => u.username !== username);
             await saveUsers(remaining);
             revokeUserToken(target.token);
+            // Their open transfer links and files go with the account. A failure here does
+            // not undo the revoke: the files are out of reach, and the sweep takes them.
+            const gone = { kind: 'user', username: target.username, source: 'users.json', createdAt: target.createdAt } as const;
+            dropLinksOf(gone);
+            await removeCallerFolder(gone).catch((err: any) =>
+                logger.warn(`Transfer files of revoked user '${username}' could not be removed: ${err?.message ?? err}`));
             logger.log(`Admin '${req.session.user?.username}' revoked user '${username}'.`);
             res.json({ success: true });
         } catch (error: any) {

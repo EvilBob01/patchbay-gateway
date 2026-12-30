@@ -34,6 +34,7 @@ import { registerAdminRoutes } from './adminApi.js';
 import { startSshRulesWatcher } from './sshRules.js';
 import { startTransferSweep, stopTransferSweep } from './transferFolder.js';
 import { registerTransferRoutes } from './transferLinks.js';
+import { bodyDeadline } from './bodyDeadline.js';
 
 const app = express();
 
@@ -43,6 +44,8 @@ const app = express();
 app.get('/healthz', (_req, res) => {
   res.set('Cache-Control', 'no-store').json({ status: 'ok' });
 });
+// Every request must arrive whole within five minutes; accepted uploads below may take longer.
+app.use(bodyDeadline());
 // PUT|GET /transfer/<token>: one-time links to the transfer folder (transferLinks.ts).
 // Before every other route and body parser: the token is the credential, and the
 // upload body is streamed to disk as it arrives.
@@ -55,7 +58,8 @@ const expressServer = http.createServer(app);
 const KEEP_ALIVE_MS = 20_000;
 expressServer.keepAliveTimeout = KEEP_ALIVE_MS;
 // Node cuts off a request that takes longer than 5 minutes to arrive: too short for a
-// large file over a slow line (transferLinks.ts cuts off a stalled one itself).
+// large file over a slow line (transferLinks.ts cuts off a stalled one itself). For
+// every other request bodyDeadline.ts keeps the five minutes.
 expressServer.requestTimeout = 60 * 60 * 1000;
 
 await initMcpSessions();

@@ -9,7 +9,7 @@
 // after 24 hours (sweepTransfers). Not on a Windows gateway: ssh-mcp refuses
 // these tools there, so no root is made and the tools are not offered.
 import { createHash } from 'crypto';
-import { chmod, lstat, mkdir, readdir, realpath, rmdir, statfs, unlink } from 'fs/promises';
+import { chmod, lstat, mkdir, readdir, realpath, rm, rmdir, statfs, unlink } from 'fs/promises';
 import path from 'path';
 import type { CallerIdentity } from './identity.js';
 import { logger } from './logger.js';
@@ -89,11 +89,13 @@ export function resetTransferRootForTests(): void {
 
 /**
  * The caller's own folder's name: `user-` or `static-` plus the first 16 hex
- * digits of the name's SHA-256. Null for unknown and anonymous callers.
+ * digits of a SHA-256 over the name and, for a user, when the account was made:
+ * an account deleted and made again under the same name does not get the old one's
+ * files. A new token keeps the folder. Null for unknown and anonymous callers.
  */
 export function callerFolder(identity: CallerIdentity): string | null {
   if (identity.kind !== 'user' && identity.kind !== 'static') return null;
-  const hash = createHash('sha256').update(identity.username, 'utf8').digest('hex').slice(0, 16);
+  const hash = createHash('sha256').update(JSON.stringify([identity.username, identity.createdAt ?? null]), 'utf8').digest('hex').slice(0, 16);
   return `${identity.kind}-${hash}`;
 }
 
@@ -108,8 +110,12 @@ function requireFolder(identity: CallerIdentity): string {
   return folder;
 }
 
-// Control characters, and the bidirectional and zero-width ones ssh-mcp refuses in paths.
-const BAD_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/;
+// The characters ssh-mcp refuses in paths (PATH_CONTROL_CHARS in its guard/sanitizer.ts;
+// test/transfer-folder.test.mjs compares the two), so that a file a link accepts can
+// be sent on. U+200C and U+200D are allowed, as there: some scripts and emoji need them.
+const BAD_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/;
+// Half of a surrogate pair: it has no UTF-8 form, so different names would be one file.
+const HALF_PAIR = /\p{Surrogate}/u;
 
 /**
  * The caller's file `input`: `relative` is `<folder>/<name>` (what the bundled
@@ -121,7 +127,7 @@ export function resolveTransferName(identity: CallerIdentity, input: unknown): {
   const folder = requireFolder(identity);
   if (typeof input !== 'string' || input.length === 0) throw new TransferPathError('The file name is empty.');
   if (input.length > MAX_NAME_CHARS) throw new TransferPathError(`The file name is longer than ${MAX_NAME_CHARS} characters.`);
-  if (BAD_CHARS.test(input)) throw new TransferPathError('The file name holds a control or formatting character.');
+  if (BAD_CHARS.test(input) || HALF_PAIR.test(input)) throw new TransferPathError('The file name holds a control or formatting character.');
   if (input.includes('\\') || input.includes(':')) throw new TransferPathError('The file name holds "\\" or ":".');
   if (input.startsWith('/')) throw new TransferPathError('The file name is an absolute path.');
   const parts = input.split('/');
@@ -164,6 +170,13 @@ export async function prepareTransferPath(identity: CallerIdentity, absolute: st
   if (real !== realBase && !real.startsWith(realBase + path.sep)) throw out();
   const there = await lstat(absolute).catch(() => undefined);
   if (there?.isDirectory()) throw new TransferPathError('There is a folder with that name.');
+}
+
+/** Remove everything in the folder of an account that was deleted. */
+export async function removeCallerFolder(identity: CallerIdentity): Promise<void> {
+  const folder = callerFolder(identity);
+  if (!root || !folder) return;
+  await rm(path.join(root, folder), { recursive: true, force: true });
 }
 
 /** Bytes in the caller's folder (links are not followed). */
