@@ -103,3 +103,45 @@ test('anonymous 2026 callers (authentication off) are not checked; said once in 
     assert.equal((await call(legacy, 'web01__run-command')).code, -32010);
   } finally { await legacy.close(); }
 });
+
+// --- the trifecta switch for one person (people and limits, part 2) ----------
+// `trifecta.allow` with only an identity, as a production gateway uses it: every call of that
+// person passes in enforce mode, and the audit line says why.
+const lifted = await startHttpGateway({}, {
+  prefix: 'modern-trifecta-lifted-',
+  mcpServers: servers,
+  files: {
+    'config/users.json': [
+      { username: 'alice', token: 'alice-token', createdAt: '2026-01-01T00:00:00.000Z' },
+      { username: 'bob', token: 'bob-token', createdAt: '2026-01-01T00:00:00.000Z' },
+    ],
+    'config/tool_policy.json': { default: { allow: ['*'] }, trifecta: { ...trifecta, mode: 'enforce', allow: [{ identity: 'alice', reason: 'x' }] } },
+  },
+});
+after(() => lifted.stop());
+
+for (const mode of ['legacy', 'pinned']) {
+  test(`person off (${mode} client): private read, outside read, send out all pass, and the last audit line says why`, async () => {
+    const c = await connect(lifted.base, mode, ALICE);
+    try {
+      assert.equal((await call(c, 'web01__read-command')).ok, true);
+      assert.equal((await call(c, 'inbox__read-command')).ok, true);
+      const last = await call(c, 'web01__run-command');
+      assert.equal(last.ok, true, last.message);
+    } finally { await c.close(); }
+    const line = await until(() => auditLines(lifted.dir).filter(l => l.event === 'tools/call' && l.user === 'alice'
+      && l.toolKey === 'web01__run-command' && l.era === (mode === 'legacy' ? 'legacy' : 'modern')).at(-1));
+    assert.equal(line.trifecta.blocked, false);
+    assert.equal(line.trifecta.override.reason, 'x');
+    assert.deepEqual(line.trifecta.completing, ['externalComm']);
+  });
+}
+
+test('person off: another person doing the same is refused with -32010', async () => {
+  const c = await connect(lifted.base, 'legacy', BOB);
+  try {
+    assert.equal((await call(c, 'web01__read-command')).ok, true);
+    assert.equal((await call(c, 'inbox__read-command')).ok, true);
+    assert.equal((await call(c, 'web01__run-command')).code, -32010);
+  } finally { await c.close(); }
+});

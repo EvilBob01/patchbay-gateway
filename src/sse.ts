@@ -6,6 +6,7 @@
 //   3. MCP credentials, config summaries     httpAuth.ts      loadApiCredentials()
 //   4. HTTP rate-limit sweep                 httpRateLimit.ts startRateLimitSweep()
 //      ssh_rules.json hand-edit watcher      sshRules.ts      startSshRulesWatcher()
+//      tool_policy.json hand-edit watcher    policy.ts        startPolicyWatcher()
 //   5. admin UI and /admin/* (if enabled)    adminApi.ts      registerAdminRoutes()
 //   6. GET /readyz
 //   7. /sse, /mcp, /message                  mcpTransport.ts  registerMcpTransportRoutes()
@@ -32,6 +33,7 @@ import { rejectIfHttpRateLimited, startRateLimitSweep } from './httpRateLimit.js
 import { initMcpSessions, registerMcpTransportRoutes, closeMcpSessions, cleanupBackends, closeAnonymousSessions } from './mcpTransport.js';
 import { registerAdminRoutes } from './adminApi.js';
 import { startSshRulesWatcher } from './sshRules.js';
+import { startPolicyWatcher } from './policy.js';
 import { startTransferSweep, stopTransferSweep } from './transferFolder.js';
 import { registerTransferRoutes } from './transferLinks.js';
 import { bodyDeadline } from './bodyDeadline.js';
@@ -80,6 +82,7 @@ startTransferSweep();
 // Audits hand edits of ssh_rules.json and tells the onSshRulesChanged listeners
 // (the admin SSE feed subscribes in adminApi.ts); nothing more to do here.
 const stopSshRulesWatcher = startSshRulesWatcher(() => undefined);
+const stopPolicyWatcher = startPolicyWatcher();
 
 // Enable Admin UI if ENABLE_ADMIN_UI is 'true', '1' or 'yes' (case-insensitive)
 // AND ADMIN_PASSWORD is a real password. The MCP endpoints run either way.
@@ -151,6 +154,7 @@ else expressServer.listen(PORT, onListening);
 const shutdown = async (signal: string) => {
   logger.log(`\nReceived ${signal}. Shutting down gracefully...`);
   stopSshRulesWatcher();
+  stopPolicyWatcher();
   stopTransferSweep();
   // Coalesced rate-limit counts live in memory; write them out now rather
   // than lose the tail of a throttled burst on restart. The writes are async,

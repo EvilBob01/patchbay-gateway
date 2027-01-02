@@ -560,6 +560,17 @@ function compileSnapshot(effective: EffectiveRules, protectedPaths: ReadonlyArra
   return { effective, builtinEnabled, commandMatcher: new CommandMatcher(commandRules, log), pathRules, protectedPaths };
 }
 
+const NO_COMMAND_RULES = new CommandMatcher<EffectiveRule>([], () => {});
+
+/**
+ * The same snapshot with the SSH rules lifted, for a call the gateway marked `rulesOff`
+ * (call-meta.ts): no built-ins, no custom command or write-path rules. The fixed
+ * protection of the gateway's own paths (`protectedPaths`) stays as it is.
+ */
+export function withoutRules(s: RuleSnapshot): RuleSnapshot {
+  return { effective: s.effective, builtinEnabled: new Map(), commandMatcher: NO_COMMAND_RULES, pathRules: [], protectedPaths: s.protectedPaths };
+}
+
 // ---------------------------------------------------------------------------
 // Loading
 // ---------------------------------------------------------------------------

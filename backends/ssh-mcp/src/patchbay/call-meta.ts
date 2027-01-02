@@ -14,3 +14,15 @@ export function multiLineAllowed(ctx: ServerContext | undefined, env: NodeJS.Pro
   const entry = meta?.[SSH_CALL_META_KEY];
   return typeof entry === 'object' && entry !== null && (entry as { multiLine?: unknown }).multiLine === true;
 }
+
+/**
+ * The gateway turned the SSH rules off for this call: the person who made it is exempt
+ * (`people` in the gateway's tool_policy.json). Only `rulesOff: true` counts. Lifts the
+ * built-in and custom rules only (withoutRules in rule-set.ts), for this call only.
+ */
+export function sshRulesOff(ctx: ServerContext | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (!env.PATCHBAY_SSH_HOST) return false;
+  const meta = (ctx?.mcpReq as { _meta?: Record<string, unknown> } | undefined)?._meta;
+  const entry = meta?.[SSH_CALL_META_KEY];
+  return typeof entry === 'object' && entry !== null && (entry as { rulesOff?: unknown }).rulesOff === true;
+}

@@ -43,6 +43,10 @@ Off unless the gateway allows it for a call. The gateway sends `_meta["io.patchb
 
 A here-document that a shell on its line reads as its program is read as a command sent on its own is: in both dialects when it holds a backslash, and with the loose reading for its class (`shellInputOf` in `src/policy/bash-rewrite.ts`, used by `scanForForbidden` and `classifyUncached` in `src/policy/classifier.ts`). Before several lines were accepted, no command could hold a here-document. With an unquoted delimiter the body is read as written and as the shell on the line hands it on (`\\`, `\$`, `` \` `` and `\` at a line's end decoded). A here-document an interpreter reads as its program is read as the same program sent as a here-string (`programInputOf`, `readsProgram` in `COMMAND_FACTS`). The value of each `alias NAME=VALUE` is read as a command (`aliasValuePrograms`), since a later line runs it, and with several lines `src/guard/sanitizer.ts` refuses a command that names `BASH_ALIASES`.
 
+## SSH rules off for one call
+
+For a person the gateway admin exempted (`people.<name>.sshRules: "off"` in the gateway's `tool_policy.json`), the gateway adds `rulesOff: true` to the same `_meta["io.patchbay/ssh"]` entry, and removes any value a client sent under that key. ssh-mcp honours it only when `PATCHBAY_SSH_HOST` is set (`sshRulesOff` in `src/patchbay/call-meta.ts`) and only for the call that carries it, so a shared terminal session does not pass it on. `runAudited` (`src/tools/pipeline.ts`) adds `rulesOff` to the call's `PolicyResource` once, so the first check and the re-check after a config reload give one answer; `privileged-command`'s `preCheck` (`src/tools/command-tools.ts`) gets that resource for its check of the bare command. `evaluate()` (`src/policy/engine.ts`) then uses the rule set's snapshot without the built-in and custom rules (`withoutRules` in `src/patchbay/rule-set.ts`). What stays: the fixed protection of the gateway's own paths (over-long commands included), the profile's role, `readOnly`, approval settings and `[policy].denylist`, `read-command`'s read-only check, and OPA; `rulesOff` is not in the OPA input. Without a rule set (plain ssh-mcp) it changes nothing. No tool definition changes.
+
 ## The transfer folder
 
 Under the gateway, `PATCHBAY_SSH_TRANSFER_ROOT` is the transfer root: it wins over `defaults.transferRoot`, and a config reload neither sets nor changes it. With `PATCHBAY_SSH_HOST` set and no root (a Windows gateway), `sftp-upload-file` and `sftp-download-file` are not registered. Without the gateway, the config decides, as upstream (`src/patchbay/transfer-root.ts`; `fixedByGateway` in `src/tools/local-path.ts`, used by `src/index.ts`, `src/config/reload.ts` and `src/tools/transfer-tools.ts`). The gateway puts the caller's own folder in front of `localPath`. Under the gateway the two tools move at most 256 MiB, the size the gateway holds room for, whatever `transferMaxBytes` says (`fileTransferLimit`). Under the gateway the two tools' descriptions and their `localPath` say it is a file name in the caller's transfer folder (`GATEWAY_FILE_TOOL_TEXT`); without it, upstream's words stand. Under the gateway there is usually no `config.toml`; a missing one is checked by its lexical folder instead of refusing the two tools.
@@ -138,15 +142,15 @@ Vendored files that no longer match `UPSTREAM-FILES.sha256`, each with the Patch
 | `src/index.ts` | ssh-mcp(patchbay): rule ids, rule set and fixed protection on 2.35.0; ssh-mcp(patchbay): --legacy-algorithms on 2.35.0, over a bastion too; ssh-mcp: transfer folder from the gateway |
 | `src/policy/bash-rewrite.ts` | ssh-mcp: rules apply to every line of a command |
 | `src/policy/classifier.ts` | ssh-mcp(patchbay): rule ids, rule set and fixed protection on 2.35.0; ssh-mcp(patchbay): shell reader; ssh-mcp: rules apply to every line of a command |
-| `src/policy/engine.ts` | ssh-mcp(patchbay): rule ids, rule set and fixed protection on 2.35.0 |
+| `src/policy/engine.ts` | ssh-mcp(patchbay): rule ids, rule set and fixed protection on 2.35.0; ssh-mcp: the gateway can turn the SSH rules off for one call |
 | `src/policy/never-allowed-writes.ts` | ssh-mcp(patchbay): rule ids, rule set and fixed protection on 2.35.0 |
 | `src/policy/shell-grammar.ts` | ssh-mcp(patchbay): shell reader |
 | `src/ssh/algorithms.ts` | ssh-mcp(patchbay): --legacy-algorithms on 2.35.0, over a bastion too |
 | `src/ssh/connection.ts` | ssh-mcp(patchbay): --legacy-algorithms on 2.35.0, over a bastion too; ssh-mcp: several lines per command when the gateway allows it |
-| `src/tools/command-tools.ts` | ssh-mcp(patchbay): rule ids, rule set and fixed protection on 2.35.0; ssh-mcp: several lines per command when the gateway allows it |
+| `src/tools/command-tools.ts` | ssh-mcp(patchbay): rule ids, rule set and fixed protection on 2.35.0; ssh-mcp: several lines per command when the gateway allows it; ssh-mcp: the gateway can turn the SSH rules off for one call |
 | `src/tools/descriptions.ts` | ssh-mcp: several lines per command when the gateway allows it |
 | `src/tools/local-path.ts` | ssh-mcp: transfer folder from the gateway |
-| `src/tools/pipeline.ts` | ssh-mcp: several lines per command when the gateway allows it |
+| `src/tools/pipeline.ts` | ssh-mcp: several lines per command when the gateway allows it; ssh-mcp: the gateway can turn the SSH rules off for one call |
 | `src/tools/transfer-tools.ts` | ssh-mcp: transfer folder from the gateway |
 | `src/types.ts` | ssh-mcp(patchbay): --legacy-algorithms on 2.35.0, over a bastion too |
 | `test/e2e/introspection.e2e.test.ts` | ssh-mcp: several lines per command when the gateway allows it |

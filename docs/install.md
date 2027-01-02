@@ -66,7 +66,7 @@ Read it first:
    that **tag** rather than `main`, so you know exactly which version you are reading:
 
    ```bash
-   TAG=v1.5.1   # the release you picked
+   TAG=v1.6.0   # the release you picked
    curl -fsSLO "https://raw.githubusercontent.com/EvilBob01/patchbay-gateway/$TAG/scripts/install.sh"
    ```
 
@@ -195,7 +195,7 @@ checkout with `git archive --prefix=patchbay-gateway/ -o source.tgz HEAD`.
 On any machine with Git and Node.js 20.6+ (Linux, macOS or Windows):
 
 ```bash
-git clone --branch v1.5.1 --single-branch https://github.com/EvilBob01/patchbay-gateway.git
+git clone --branch v1.6.0 --single-branch https://github.com/EvilBob01/patchbay-gateway.git
 cd patchbay-gateway
 npm ci --ignore-scripts
 npm run build
@@ -511,7 +511,8 @@ and verify that every backend comes back as the new user before you rely on it.
 |---|---|
 | Admin login succeeds, then every page shows 401 / "Could not load server configuration" | `NODE_ENV=production` over plain HTTP. Remove it and restart. |
 | `GATEWAY_UI_COLOR` has no effect | Unquoted `#` in the env file. Write `GATEWAY_UI_COLOR="#1e7e34"`. |
-| All tool calls fail with "tool policy is invalid" | A hand edit broke `config/tool_policy.json`. The log says which key. Fix it, or save it through the admin editor, which validates. |
+| Red banner "The access rules file has a mistake" in the admin page | A hand edit broke `config/tool_policy.json`. Calls go on under the previous version; the edit is not in force. The banner and the log say which key. Click **Open the JSON editor**, fix the text and save. |
+| All tool calls fail with "tool policy is invalid" | `config/tool_policy.json` is broken and there is no earlier version to use: the gateway started with it broken. Fix it as above; the fix applies to the next call, no restart. |
 | A backend never logs `Connected to server` | Its `command`/`url` is wrong, or it can't run as the service user (missing `npx`/`uvx` cache, missing SSH key, network). Run its command by hand with `sudo -u patchbay`. |
 | `Audit log disabled: cannot create …` | `MCP_AUDIT_DIR` (default `/var/log/patchbay-gateway/audit`) isn't writable by the service user. Keep `LogsDirectory=patchbay-gateway` in the unit. |
 | `npm install` fails building `node-pty` | Install `build-essential` and `python3`. |

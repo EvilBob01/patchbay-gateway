@@ -405,6 +405,10 @@ test('set refused with no tool_policy.json at all, and with an invalid one', asy
     assert.ok(n.includes(LIST) && !n.includes(SET), n.join());
     await refused(() => call('granted', SET, OFF('mkfs')), 'not-granted');
     await refused(() => viaWrite('granted', OFF('mkfs')), 'not-granted');
+    // A broken file right after a deletion is an editor saving (the last good version
+    // stays in force, policy.ts); once the file has stayed away 5 s there is none.
+    await new Promise(r => setTimeout(r, 5200));
+    await names('granted');
     writeFileSync(policyPath, '{ broken');
     await refused(() => call('granted', SET, OFF('mkfs')), 'not-granted');
   } finally { writeFileSync(policyPath, policy); }

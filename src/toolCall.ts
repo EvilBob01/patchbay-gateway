@@ -101,7 +101,16 @@ export interface ToolCallAuditCtx {
   retryRefused?: RetryRefusal;
   /** Set when the gateway stopped waiting for the backend's answer (callTimeout.ts). */
   timedOut?: CallTimedOut;
+  /**
+   * Limits that were off for this call because the person is exempt (people.ts):
+   * `rateLimit` when the call passed only because of it, `sshRules` when it was
+   * sent to the bundled ssh-mcp with the SSH rules off.
+   */
+  limitsOff?: LimitOff[];
 }
+
+/** A limit that can be lifted for one person (people.ts). */
+export type LimitOff = 'rateLimit' | 'sshRules';
 
 /** The audit's record of a call the gateway gave up waiting for. */
 export interface CallTimedOut {
@@ -349,7 +358,12 @@ const forwardHeld = async (inst: InstanceContext, request: any, audit: ToolCallA
                       .catch((e: any) => logger.warn(`Could not relay progress for '${requestedExposedName}': ${e?.message || e}`));
               });
           }
-          const ownMeta = sshCallMeta(clientMeta, isBundledSshMcp(currentActiveServersConfig[clientForTool.name]), policyNow.ssh);
+          // The person's SSH rules (people.ts), from this attempt's policy like
+          // the rest: a switch turned back on applies to the next attempt.
+          const bundled = isBundledSshMcp(currentActiveServersConfig[clientForTool.name]);
+          const rulesOff = bundled && !policyNow.limitsFor(identity).sshRules;
+          if (rulesOff && !audit.limitsOff?.includes('sshRules')) audit.limitsOff = [...(audit.limitsOff ?? []), 'sshRules'];
+          const ownMeta = sshCallMeta(clientMeta, bundled, policyNow.ssh, rulesOff);
           const upstreamMeta = { ...ownMeta, ...(gatewayToken ? { progressToken: gatewayToken } : {}) };
           // The gateway keeps the call's clock itself (callTimeout.ts): the
           // SDK's resetTimeoutOnProgress only sees progress under its own

@@ -241,5 +241,33 @@ configure(undefined); // enforce
   ok(!call(k, 'mail', 'send_email', unknown).allowed, 'stdio: the completing call is still blocked');
 }
 
+// --- the trifecta switch for one person (people and limits, part 2) -------
+// `allow` with only an identity lets every call of that person through.
+configure({ allow: [{ identity: 'alice', reason: 'x' }] });
+{
+  const s = fresh();
+  ok(call(s, 'hostA', 'read-command', user).allowed && call(s, 'mail', 'read_email', user).allowed, 'person off: private and outside reads pass');
+  const last = call(s, 'hostA', 'run-command', user);
+  ok(last.allowed && last.detail?.blocked === false && last.detail?.override?.reason === 'x' && last.detail?.override?.identity === 'alice',
+    'person off: the completing call passes and says why');
+  ok(eq(last.detail?.completing, ['externalComm']), 'person off: the completing axes are recorded');
+  const s2 = fresh();
+  ok(call(s2, 'hostA', 'read-command', other).allowed && call(s2, 'mail', 'read_email', other).allowed && !call(s2, 'hostA', 'run-command', other).allowed,
+    'person off: another person is still refused');
+}
+configure({ classify: { 'docs/*': { privateData: true, untrustedContent: true, externalComm: true } }, allow: [{ identity: 'alice', reason: 'x' }] });
+ok(call(fresh(), 'docs', 'query', user).allowed, 'person off: a tool with all three axes by itself passes');
+ok(!call(fresh(), 'docs', 'query', other).allowed, '... and not for another person');
+{
+  const shared = { kind: 'static', username: 'static', source: 'env' };
+  const named = { kind: 'user', username: 'static', source: 'users.json' };
+  configure({ classify: { 'docs/*': { privateData: true, untrustedContent: true, externalComm: true } }, allow: [{ identity: 'static', reason: 'shared key' }] });
+  ok(call(fresh(), 'docs', 'query', shared).allowed, '"static" covers the shared key');
+  ok(!call(fresh(), 'docs', 'query', named).allowed, '"static" does not cover an account named static');
+  configure({ classify: { 'docs/*': { privateData: true, untrustedContent: true, externalComm: true } }, allow: [{ identity: 'alice', reason: 'x' }] });
+  ok(!call(fresh(), 'docs', 'query', { kind: 'static', username: 'alice', source: 'env' }).allowed, 'a user name never covers a non-user caller');
+}
+configure(undefined);
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

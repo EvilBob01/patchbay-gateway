@@ -36,8 +36,12 @@
 //       "bob":   { "role": "readonly", "deny": ["billing/*"] }
 //     },
 //     "toolClass": { "read": ["hv/get_*", "hv/list_*"], "write": ["hv/get_secret"] },
-//     "ssh": { "multiLineCommands": true }
+//     "ssh": { "multiLineCommands": true },
+//     "people": { "alice": { "sshRules": "off", "rateLimit": "off" } }
 //   }
+//
+// "people" lifts limits for one person (people.ts): the SSH rules on the
+// bundled ssh-mcp and the call rate limit. It grants no tool.
 //
 // "ssh" holds settings for servers on the bundled ssh-mcp (sshCallMeta.ts).
 // "multiLineCommands" (default false) lets run-command, destructive-command and
@@ -74,6 +78,10 @@ import type { CallerIdentity } from './identity.js';
 import { compileTrifecta, DEFAULT_TRIFECTA, type TrifectaConfig } from './trifecta.js';
 import { GATEWAY_PREFIX } from './lazy.js';
 import { compileSshSettings, DEFAULT_SSH_SETTINGS, type SshSettings } from './sshCallMeta.js';
+import { ALL_LIMITS, compilePeople, type PersonLimits } from './people.js';
+import { diffPolicy } from './policyChanges.js';
+import { recordPolicyChange } from './audit.js';
+import { readWithRevision, revisionOf, withFileLock } from './fileRevision.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const TOOL_POLICY_PATH = process.env.MCP_TOOL_POLICY_PATH
@@ -178,6 +186,12 @@ export interface CompiledPolicy {
    * and when the file is invalid.
    */
   ssh: SshSettings;
+  /**
+   * The `people` section (people.ts): which limits apply to this caller. Every
+   * limit when the section, the person or the whole file is absent, and when
+   * the file is invalid.
+   */
+  limitsFor(identity: CallerIdentity): PersonLimits;
 }
 
 /** The backend's own hint only; used when there is no "toolClass" section. */
@@ -260,6 +274,7 @@ export const NO_POLICY: CompiledPolicy = Object.freeze({
   trifecta: DEFAULT_TRIFECTA,
   classifyTool: (_b: string, _t: string, annotations?: { readOnlyHint?: unknown } | null) => classifyByHint(annotations),
   ssh: DEFAULT_SSH_SETTINGS,
+  limitsFor: () => ALL_LIMITS,
 });
 
 /** Unreadable/invalid file: nobody gets anything until it is fixed. */
@@ -271,6 +286,7 @@ const denyAllPolicy = (why: string): CompiledPolicy => ({
   trifecta: DEFAULT_TRIFECTA,
   classifyTool: () => ({ toolClass: 'write', source: 'invalid-policy' }),
   ssh: DEFAULT_SSH_SETTINGS,
+  limitsFor: () => ALL_LIMITS,
 });
 
 /**
@@ -300,6 +316,7 @@ export function compilePolicy(raw: unknown): CompiledPolicy {
   const staticRule = file.static !== undefined ? compileRule('static', file.static, roles, false) : undefined;
   const trifecta = compileTrifecta(file.trifecta);
   const ssh = compileSshSettings(file.ssh);
+  const limitsFor = compilePeople(file.people);
 
   let classRead: Matcher[] = [];
   let classWrite: Matcher[] = [];
@@ -327,6 +344,7 @@ export function compilePolicy(raw: unknown): CompiledPolicy {
     configured: true,
     trifecta,
     ssh,
+    limitsFor,
     classifyTool(backend, tool, annotations) {
       // An explicit write rule beats everything, so a backend cannot promote its
       // own tools to read; then an explicit read rule; then the backend's hint.
@@ -361,15 +379,70 @@ export function compilePolicy(raw: unknown): CompiledPolicy {
 // Same live-edit property as users.json: no restart, no reload button. The file
 // is stat()ed on each lookup and only re-parsed when its mtime or size moves,
 // so the steady-state cost is one stat per tools/list or tools/call.
-// Failures are never cached: a read that lands mid-write is retried next time.
+// A read error is never cached; a file whose content is broken is kept for at
+// most a second (brokenCache), so a read that lands mid-write is soon retried.
+//
+// A broken file (invalid, or unreadable) keeps the last good version in force:
+// a typo by the admin must not stop everyone's work, and the admin page and the
+// log say that the edit is not in force. With no good version since the gateway
+// started (or since the file was deleted and stayed away for 5 seconds), a broken
+// file blocks every tool, as before. A missing file still means no policy.
 
 let cache: { mtimeMs: number; size: number; policy: CompiledPolicy } | null = null;
+/** The last version that compiled, since the start or since the file was deleted (see goneSince). */
+let lastGood: CompiledPolicy | null = null;
 let lastState = '';
+/**
+ * A file whose content did not compile, so a flood of calls (each refused
+ * request asks whether the caller is exempt) does not re-read it every time.
+ * Kept for the same mtime and size, and for at most a second in case a write
+ * landed within one mtime tick. Never a read error: those are retried at once.
+ */
+let brokenCache: { mtimeMs: number; size: number; error: string; at: number } | null = null;
+const BROKEN_CACHE_MS = 1000;
+/**
+ * When the file was first found missing, while it still is. Some editors save by
+ * deleting the file and writing it again: a call in between gets no policy (as
+ * for any missing file), and the last good version is forgotten only once the
+ * file has stayed away this long, so a half-written file right after is not
+ * taken as "broken with nothing to fall back on".
+ */
+let goneSince: number | null = null;
+const GONE_GRACE_MS = 5000;
+
+/** Whether tool_policy.json is in force as it is on disk (GET /admin/tool-policy). */
+export type PolicyFileState =
+  | { ok: true }
+  | { ok: false; error: string; since: string; using: 'last-good' | 'nothing' };
+
+let fileState: PolicyFileState = { ok: true };
+
+/** The state found by the last currentPolicy(). */
+export function policyFileState(): PolicyFileState {
+  return fileState;
+}
 
 function logTransition(state: string, msg: string, level: 'log' | 'warn' | 'error' = 'log') {
   if (state === lastState) return; // say it once per change, not once per request
   lastState = state;
   logger[level](msg);
+}
+
+/** A broken file: the last good version, or nothing at all. */
+function broken(error: string, key: string): CompiledPolicy {
+  if (goneSince !== null && Date.now() - goneSince >= GONE_GRACE_MS) lastGood = null;
+  goneSince = null;
+  fileState = {
+    ok: false, error,
+    since: fileState.ok ? new Date().toISOString() : fileState.since,
+    using: lastGood ? 'last-good' : 'nothing',
+  };
+  // With a last good version the watcher reports it, once the file has stayed
+  // broken for two looks (startPolicyWatcher). Blocking everyone is said at once.
+  if (!lastGood) {
+    logTransition(`bad:${key}`, `Tool policy: ${TOOL_POLICY_PATH} is invalid (${error}) and there is no earlier version to use; denying all tool access until fixed.`, 'error');
+  }
+  return lastGood ?? denyAllPolicy(error);
 }
 
 export async function currentPolicy(): Promise<CompiledPolicy> {
@@ -379,29 +452,147 @@ export async function currentPolicy(): Promise<CompiledPolicy> {
   } catch (e: any) {
     if (e?.code === 'ENOENT') {
       cache = null;
+      brokenCache = null;
+      const now = Date.now();
+      if (goneSince === null) goneSince = now;
+      else if (now - goneSince >= GONE_GRACE_MS) lastGood = null;
+      fileState = { ok: true };
       logTransition('absent', `Tool policy: ${TOOL_POLICY_PATH} not present -- all identities may use all enabled tools.`);
       return NO_POLICY;
     }
-    logTransition(`staterr:${e?.code}`, `Tool policy: cannot stat ${TOOL_POLICY_PATH} (${e?.message}); denying all tool access until fixed.`, 'error');
-    return denyAllPolicy(`cannot stat file: ${e?.code || e?.message}`);
+    cache = null;
+    return broken(`cannot stat file: ${e?.code || e?.message}`, `staterr:${e?.code}`);
   }
 
   if (cache && cache.mtimeMs === st.mtimeMs && cache.size === st.size) return cache.policy;
+  if (brokenCache && brokenCache.mtimeMs === st.mtimeMs && brokenCache.size === st.size
+      && Date.now() - brokenCache.at < BROKEN_CACHE_MS) {
+    return broken(brokenCache.error, `${st.mtimeMs}:${st.size}`);
+  }
+  brokenCache = null;
 
+  let text: string;
   try {
-    const policy = compilePolicy(JSON.parse(await readFile(TOOL_POLICY_PATH, 'utf-8')));
+    text = await readFile(TOOL_POLICY_PATH, 'utf-8');
+  } catch (e: any) {
+    cache = null;
+    return broken(`cannot read file: ${e?.code || e?.message}`, `${st.mtimeMs}:${st.size}`);
+  }
+  try {
+    const policy = compilePolicy(JSON.parse(text));
     cache = { mtimeMs: st.mtimeMs, size: st.size, policy };
+    lastGood = policy;
+    goneSince = null;
+    fileState = { ok: true };
     logTransition(`ok:${st.mtimeMs}:${st.size}`, `Tool policy: loaded ${TOOL_POLICY_PATH}.`);
     return policy;
   } catch (e: any) {
     cache = null;
-    // Fail closed, consistently -- a typo must not silently widen access, and
-    // keeping a last-known-good copy would make behaviour differ across a
-    // restart. The admin API validates before writing, so this only bites
-    // hand edits, and it says so loudly.
-    logTransition(`bad:${st.mtimeMs}:${st.size}`, `Tool policy: ${TOOL_POLICY_PATH} is invalid (${e?.message}); denying all tool access until fixed.`, 'error');
-    return denyAllPolicy(e?.message || String(e));
+    const error = e?.message || String(e);
+    brokenCache = { mtimeMs: st.mtimeMs, size: st.size, error, at: Date.now() };
+    return broken(error, `${st.mtimeMs}:${st.size}`);
   }
+}
+
+// --- change log and hand-edit watcher ----------------------------------------
+//
+// Every change to the file is audited (`tool-policy`, audit.ts): a save through
+// writePolicyFile with who made it, and a change found on disk (`via: 'file'`)
+// by the watcher. The watcher's baseline is the last revision it reported or
+// this process wrote, so a save is not reported again as a hand edit.
+
+/** The last revision reported or written; null before the watcher's first look. */
+let seenRevision: string | null = null;
+/** The parsed last good version, for the diff; null with no file. */
+let seenGood: unknown = null;
+/** A broken revision seen once and not reported yet. */
+let unsettled: string | null = null;
+
+type FileLook = { revision: string; raw?: unknown; error?: string; absent?: true };
+
+async function lookAtFile(): Promise<FileLook> {
+  let found;
+  try {
+    found = await readWithRevision(TOOL_POLICY_PATH);
+  } catch (e: any) {
+    return { revision: `unreadable:${e?.code || 'error'}`, error: `cannot read file: ${e?.code || e?.message}` };
+  }
+  if (found.text === null) return { revision: found.revision, absent: true };
+  try {
+    const raw = JSON.parse(found.text);
+    compilePolicy(raw);
+    return { revision: found.revision, raw };
+  } catch (e: any) {
+    return { revision: found.revision, error: e?.message || String(e) };
+  }
+}
+
+/** Audit a revision on disk that differs from the last seen one, and take it as seen. */
+function reportDiskChange(look: FileLook): void {
+  seenRevision = look.revision;
+  if (look.absent) {
+    const changes = diffPolicy(seenGood, {});
+    seenGood = null;
+    logger.warn(`Tool policy: ${TOOL_POLICY_PATH} was deleted -- all identities may use all enabled tools.`);
+    recordPolicyChange({ via: 'file', actor: null, changes, revision: look.revision });
+    return;
+  }
+  if (look.error !== undefined) {
+    const using = policyFileState();
+    const still = !using.ok && using.using === 'nothing'
+      ? 'all tools are blocked until it is fixed'
+      : 'the gateway keeps using the previous version until it is fixed';
+    logger.error(`Tool policy: ${TOOL_POLICY_PATH} was changed and has a mistake (${look.error}); ${still}.`);
+    recordPolicyChange({ via: 'file', actor: null, changes: [], revision: look.revision, error: look.error });
+    return;
+  }
+  const changes = diffPolicy(seenGood, look.raw);
+  seenGood = look.raw;
+  logger.log(`Tool policy: ${TOOL_POLICY_PATH} was changed on disk (${changes.length} change${changes.length === 1 ? '' : 's'}).`);
+  recordPolicyChange({ via: 'file', actor: null, changes, revision: look.revision });
+}
+
+/** One look: compare the file with what this process last wrote or saw. Under the file lock. */
+async function checkPolicyFile(): Promise<void> {
+  await withFileLock(TOOL_POLICY_PATH, async () => {
+    await currentPolicy(); // notices a deletion, so no version from before it is kept
+    const look = await lookAtFile();
+    if (seenRevision === null) {
+      // First look: what is there now is the starting point, not a change.
+      seenRevision = look.revision;
+      if (look.raw !== undefined) seenGood = look.raw;
+      return;
+    }
+    const before = unsettled;
+    unsettled = null;
+    if (look.revision === seenRevision) return;
+    // An editor may be saving it right now: a broken file counts once two looks
+    // in a row found the same one. Calls do not wait for this (currentPolicy).
+    if (look.error !== undefined && before !== look.revision) {
+      unsettled = look.revision;
+      return;
+    }
+    reportDiskChange(look);
+  });
+}
+
+/**
+ * Watch tool_policy.json for hand edits (every 3 s; the timer never holds the
+ * process open) and audit each as `via: 'file'`. Returns a function that stops it.
+ */
+export function startPolicyWatcher(opts: { intervalMs?: number } = {}): () => void {
+  let busy = false;
+  const tick = () => {
+    if (busy) return;
+    busy = true;
+    checkPolicyFile()
+      .catch((e: any) => logger.error(`Tool policy: watcher check failed: ${e?.message || e}`))
+      .finally(() => { busy = false; });
+  };
+  tick();
+  const timer = setInterval(tick, opts.intervalMs ?? 3000);
+  timer.unref();
+  return () => clearInterval(timer);
 }
 
 /** Read the raw file for the admin API. null when absent. */
@@ -414,13 +605,30 @@ export async function readPolicyFile(): Promise<string | null> {
   }
 }
 
+/** Who changed the file through writePolicyFile: an admin on the page, or an AI caller (part 4). */
+export type PolicyWriter = { via: 'admin'; actor: string } | { via: 'ai'; actor: string };
+
 /**
  * Validate, then write atomically (tmp + rename) so a concurrent reader never
  * sees a half-written file. Throws on invalid input without touching the file.
+ * Audits the change (`tool-policy`) with `by`. Call under
+ * withFileLock(TOOL_POLICY_PATH), like the watcher.
  */
-export async function writePolicyFile(raw: unknown): Promise<void> {
+export async function writePolicyFile(raw: unknown, by: PolicyWriter): Promise<void> {
   compilePolicy(raw);
+  // What the change is measured against: the file as it is now when it is
+  // valid (a hand edit the watcher has not seen yet is reported first), else
+  // the last good version.
+  const now = await lookAtFile();
+  if (now.raw !== undefined && seenRevision !== null && now.revision !== seenRevision) reportDiskChange(now);
+  const before = now.raw !== undefined ? now.raw : now.absent ? {} : seenGood;
+  const text = JSON.stringify(raw, null, 2) + '\n';
   const tmp = `${TOOL_POLICY_PATH}.tmp-${process.pid}`;
-  await writeFile(tmp, JSON.stringify(raw, null, 2) + '\n', { encoding: 'utf-8', mode: 0o600 });
+  await writeFile(tmp, text, { encoding: 'utf-8', mode: 0o600 });
   await rename(tmp, TOOL_POLICY_PATH);
+  const revision = revisionOf(text);
+  seenRevision = revision;
+  seenGood = raw;
+  unsettled = null;
+  recordPolicyChange({ via: by.via, actor: by.actor, changes: diffPolicy(before, raw), revision });
 }

@@ -85,3 +85,12 @@ test('every file listed as patched is vendored, exists and really differs from u
     assert.notEqual(sha256(readFileSync(file)), manifest.get(rel), `${rel} is listed as patched but matches upstream`);
   }
 });
+
+test('vendored files keep upstream\'s LF line endings, so a patch diffs as its real lines', () => {
+  // backends/ssh-mcp is `-text` in .gitattributes: git never fixes a CRLF written
+  // on Windows, and one would turn a ten-line patch into a whole-file change.
+  const withCr = [...readManifest().keys(), 'UPSTREAM.md']
+    .filter(rel => existsSync(path.join(VENDOR, rel)))
+    .filter(rel => readFileSync(path.join(VENDOR, rel)).includes(0x0d));
+  assert.deepEqual(withCr, []);
+});

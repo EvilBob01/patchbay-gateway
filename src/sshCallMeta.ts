@@ -32,11 +32,17 @@ export function compileSshSettings(raw: unknown): SshSettings {
 /**
  * The _meta to send to a backend: the client's, without any value of its own
  * under SSH_CALL_META_KEY, plus the gateway's settings when the backend is the
- * bundled ssh-mcp and a setting is on.
+ * bundled ssh-mcp and a setting is on. The entry holds only the settings that
+ * are on: `multiLine` from the `ssh` section, `rulesOff` when the caller's SSH
+ * rules are off (`people`, people.ts).
  */
-export function sshCallMeta(clientMeta: Record<string, unknown>, bundled: boolean, ssh: SshSettings): Record<string, unknown> {
+export function sshCallMeta(clientMeta: Record<string, unknown>, bundled: boolean, ssh: SshSettings, rulesOff = false): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(clientMeta)) if (k !== SSH_CALL_META_KEY) out[k] = v;
-  if (bundled && ssh.multiLineCommands) out[SSH_CALL_META_KEY] = { multiLine: true };
+  if (!bundled) return out;
+  const entry: { multiLine?: true; rulesOff?: true } = {};
+  if (ssh.multiLineCommands) entry.multiLine = true;
+  if (rulesOff) entry.rulesOff = true;
+  if (Object.keys(entry).length) out[SSH_CALL_META_KEY] = entry;
   return out;
 }

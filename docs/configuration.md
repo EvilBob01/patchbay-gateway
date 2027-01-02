@@ -894,10 +894,18 @@ Managed by the **Users** tab. Creating or revoking a user takes effect at once.
 
 ## `config/tool_policy.json`: authorization and trifecta
 
-One file holds both checks. The gateway re-reads it whenever it changes, so edits apply
-to the next request, including on open sessions. The Users tab has an editor for it,
-which validates before saving. A hand edit that breaks the file **denies every tool
-call** until it is fixed, and the gateway logs why.
+One file holds both checks, and the limits per person. The gateway re-reads it whenever
+it changes, so edits apply to the next request, including on open sessions. The Users tab
+has an editor for it, which validates before saving.
+
+A hand edit that breaks the file (not valid JSON, or a mistake in a section) is not taken
+over: the gateway **keeps using the last good version**, logs the mistake, and the admin
+page shows a red banner above the tabs until it is fixed. The banner's button opens the
+editor with the file's text, which can be saved once it is valid; a fix applies to the next
+call. Only when there is no earlier version to use (the gateway started with a broken
+file, or the file was deleted, stayed away for more than 5 seconds, and was then saved broken)
+does a broken file **deny every tool call**, as before. An editor that saves by deleting the
+file and writing it again does not count as a deletion. A missing file still means no policy: everyone gets every enabled tool.
 
 ### Authorization
 
@@ -1036,6 +1044,56 @@ The **SSH rules** tab has a switch for it ("Allow commands with more than one li
 The gateway tells the bundled ssh-mcp per call, in a `_meta` entry of its own; a value a
 client sends there is always removed. Other ssh-mcp copies don't get it.
 
+### `people` section
+
+Turns limits off for one person. Top level, never inside `users`:
+
+```json
+"people": {
+  "alice":  { "sshRules": "off", "rateLimit": "off" },
+  "static": { "rateLimit": "off" }
+}
+```
+
+| Key | Default | `"off"` means |
+|---|---|---|
+| `sshRules` | `"on"` | That person's calls to bundled SSH hosts are sent without the [SSH rules](ssh-rules.md): neither the built-in nor your own rules refuse anything. |
+| `rateLimit` | `"on"` | That person's calls are not stopped by the [rate limits](#rate-limits). |
+
+A name is a username from `users.json`; `static` means the shared key only. A person or key
+that is not listed is `"on"`. Anonymous and unknown callers are never exempt. A switch turned
+back on applies to the person's next call, without a reconnect. The `people` section grants
+no tools: what a person may call is still decided by `users`, `roles` and `default`.
+
+**With the SSH rules off, that person's AI can reboot servers, delete files and change the
+login keys of every SSH host it may use.** Turn it off only for someone who would be allowed
+to do that by hand. What stays on:
+
+- the fixed [protection of the gateway's own files](ssh-rules.md#the-gateways-own-machine),
+- `read-command` runs read-only commands only,
+- each host's role, sudo and approval settings in its ssh-mcp profile, its config denylist,
+  and OPA where used.
+
+Deleting an account on the Users tab also removes its `people` entry and its `trifecta.allow`
+rules, so a new account given the same name starts with every limit on. Its `users` entry
+stays, with whatever it allows or denies. If the file is broken at that moment the account is
+still deleted, and the page says what to remove by hand. Creating an account whose name still
+has exemptions in force creates it and says which ones apply. An account cannot be named
+`static`.
+
+To lift **every** limit for one person, add the trifecta check too (see
+[TRIFECTA.md](../TRIFECTA.md#turning-the-check-off-for-one-person)):
+
+```json
+{
+  "users": { "alice": { "allow": ["*"] } },
+  "trifecta": { "allow": [ { "identity": "alice", "reason": "Lifted by the admin" } ] },
+  "people": { "alice": { "sshRules": "off", "rateLimit": "off" } }
+}
+```
+
+Going back to 1.5.1 with this file is safe: 1.5.1 ignores `people`, and every limit applies again.
+
 ## Rate limits
 
 Two token buckets per caller, kept in memory:
@@ -1049,6 +1107,10 @@ A bucket starts full, spends one token per request and refills continuously. Use
 the static credential get one bucket each, whatever their address or number of
 sessions. Anonymous callers are bucketed by client IP (`http`) or session (`tools/call`).
 The defaults allow a 60-call burst and hold a runaway loop to 2 calls per second.
+
+A person with `"rateLimit": "off"` in the [`people` section](#people-section) is never
+stopped: their calls spend tokens as usual, and the calls that would have been refused are
+recorded with `limitsOff: ["rateLimit"]` in the audit log.
 
 Rejections are audited as `event: "rate-limit"` lines. Each burst writes one line
 straight away, then at most one every 10 seconds with a `suppressed` count. Pending
@@ -1077,6 +1139,7 @@ line:
 | `errorText` | For a result flagged `isError`: the backend's text, whitespace collapsed, cut to 300 characters (`…` marks a cut). Values after secret-sounding names (`password=`, `token:`, `--api-key`), URL credentials and token-shaped words are masked as `••••••`; a secret with nothing marking it as one is not recognised. Off with `MCP_AUDIT_ERROR_TEXT=false`. |
 | `timedOut` | The gateway stopped waiting for the backend: `afterMs`, `limit` (`timeout`, or `maxTotal` when progress kept it going to the maximum), `timeoutMs`, `maxTotalMs`, and `source` (`backend`, `ssh-mcp`, `gateway` or `default`: where the timeout came from). The backend may still be running the call. See [Backend tool-call timeout](#backend-tool-call-timeout). |
 | `trifecta` | Present when the call would have completed the trifecta: `sessionAxes`, `toolAxes`, `completing`, `sources`, `blocked`, plus the override `reason` if an allow rule let it through. |
+| `limitsOff` | A limit that was off for this person ([`people`](#people-section)) and mattered for this call: `rateLimit` when the rate limit would have refused it, `sshRules` when it was sent to a bundled SSH host with the SSH rules off (every such call, whether or not a rule would have refused it). |
 | `arguments` | Only with `MCP_AUDIT_LOG_ARGUMENTS=true`. |
 
 Resources and prompts add one line per request, with `event` set to the method
@@ -1102,6 +1165,12 @@ detail for that action: `reason`, `recentCrashes`, `cause` (for `down`: `exit`,
 `transport`, `call` or `probe`), `attempts`, `downMs`, `admin`, `ok`, `error`. See
 [Backend crash recovery](#backend-crash-recovery) and
 [Health probes and readiness](#health-probes-and-readiness).
+
+A change to `tool_policy.json` adds an `"event":"tool-policy"` line: `via` (`admin`, `ai`, or
+`file` for a hand edit, found within a few seconds), `actor` (who; `null` for `file`), `changes`
+(one line per changed key, such as `people.alice.sshRules: (none) -> "off"`; at most 50), `revision`
+of the new file, and `error` when a file found on disk has a mistake and is not in force. Starting
+the gateway writes none.
 
 The [SSH rules](ssh-rules.md) add three kinds of line:
 

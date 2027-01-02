@@ -4,7 +4,7 @@ import type { ConnectionRegistry } from '../ssh/connection-registry.js';
 import type { PolicyEngine, PolicyResource } from '../policy/engine.js';
 import type { AuditStore } from '../audit/store.js';
 import { sanitizeCommand } from '../guard/sanitizer.js';
-import { multiLineAllowed } from '../patchbay/call-meta.js';
+import { multiLineAllowed, sshRulesOff } from '../patchbay/call-meta.js';
 import { KeychainLookupCancelledError, resolveSudoKeychainPassword } from '../config/credential-resolver.js';
 import { OperatorError } from '../errors.js';
 import { requestApproval } from '../guard/elicitation.js';
@@ -566,8 +566,11 @@ export function createPipeline({
      * outside a session, and privileged-command.
      */
     multiLineTool?: boolean;
-    /** Extra check on the sanitized command before policy evaluation. */
-    preCheck?: (cleanCmd: string) => void;
+    /**
+     * Extra check on the sanitized command before policy evaluation. `resource` is the
+     * one the pipeline evaluates with (Patchbay: `rulesOff` added for the call).
+     */
+    preCheck?: (cleanCmd: string, resource: PolicyResource) => void;
     /** Rewrite what policy evaluates and what runs (the sudo wrapper). */
     wrap?: (cleanCmd: string) => string;
     /**
@@ -613,6 +616,9 @@ export function createPipeline({
     // a server that has no config at all, used to leave none. The unconfigured refusal
     // reaches this the same way a bad command does.
     const state: AuditState = { command };
+    // Patchbay: the gateway turned the SSH rules off for this call (call-meta.ts). Read
+    // once, so the first check and the re-check after a config reload give one answer.
+    const resource: PolicyResource = sshRulesOff(opts.mcpCtx) ? { ...opts.resource, rulesOff: true } : (opts.resource ?? {});
     try {
       profileName = defaultProfileName(opts.profile);
       const profile = registry.getProfile(profileName);
@@ -621,7 +627,7 @@ export function createPipeline({
       });
       state.command = effective;
 
-      opts.preCheck?.(effective);
+      opts.preCheck?.(effective, resource);
 
       if (opts.wrap) {
         effective = opts.wrap(effective);
@@ -629,7 +635,7 @@ export function createPipeline({
       }
 
       const { conn, evaluation, approver } = await checkPolicyAndApprove(
-        effective, profileName, opts.toolName, opts.resource, opts.synthetic ?? false,
+        effective, profileName, opts.toolName, resource, opts.synthetic ?? false,
         opts.mcpCtx, ctx, opts.session, opts.approvalExtra,
       );
       state.evaluation = evaluation;

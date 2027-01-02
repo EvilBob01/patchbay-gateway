@@ -197,6 +197,19 @@ rules check every line, as they check `a; b`. A here-document fed to a shell
 session stay single-line. With the switch off, a line break is refused and the AI is told
 to upload the script with `sftp-upload` and run it by path.
 
+## Turning the rules off for one person
+
+`"people": { "alice": { "sshRules": "off" } }` in `tool_policy.json` (see
+[configuration.md](configuration.md#people-section)) sends alice's calls to bundled hosts
+without the built-in rules and your own rules, on every host she may use. **Her AI can then
+reboot servers and change login keys.** The fixed protection of the gateway's own files still
+applies, `read-command` stays read-only, and each host's own role, sudo, approval and denylist
+settings stay. Only her calls are affected: someone else's commands on the same host, or in
+a terminal session she used, are still checked. What her commands left in a session (aliases,
+functions, variables, traps) stays there, though, and a later command of someone else's can
+run it: don't share a session she used with someone who keeps the rules. Each of her calls
+is logged with `limitsOff: ["sshRules"]`.
+
 ## Moving files
 
 `sftp-upload-file` and `sftp-download-file` copy between a server and a folder on the

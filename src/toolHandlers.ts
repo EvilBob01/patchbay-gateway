@@ -183,7 +183,12 @@ export function registerToolHandlers(server: Server, inst: InstanceContext): voi
     if (RATE_LIMIT_ENABLED) {
       const key = callRateKey(identity, sessionId);
       const decision = toolCallLimiter.take(key);
-      if (!decision.allowed) {
+      // A token is taken first, and the policy read only on a refusal: ordinary
+      // calls cost nothing extra, and limitsOff marks exactly the calls that
+      // passed because the person's rate limit is off (people.ts).
+      if (!decision.allowed && !(await currentPolicy()).limitsFor(identity).rateLimit) {
+        audit.limitsOff = ['rateLimit'];
+      } else if (!decision.allowed) {
         const data = rateLimitErrorData('tools/call', decision, TOOL_CALL_LIMIT);
         recordRateLimit({
           identity, sessionId, era, scope: 'tools/call', key, tool: toolName,
@@ -202,6 +207,7 @@ export function registerToolHandlers(server: Server, inst: InstanceContext): voi
       ...(audit.attempts !== undefined ? { attempts: audit.attempts } : {}),
       ...(audit.retryRefused ? { retryRefused: audit.retryRefused } : {}),
       ...(audit.timedOut ? { timedOut: audit.timedOut } : {}),
+      ...(audit.limitsOff?.length ? { limitsOff: audit.limitsOff } : {}),
     });
 
     try {

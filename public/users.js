@@ -85,6 +85,8 @@ function renderUserList(users) {
                 const response = await fetch(`/admin/users/${encodeURIComponent(username)}`, { method: 'DELETE' });
                 const result = await response.json();
                 if (response.ok && result.success) {
+                    // The account is gone, but something was left to do by hand.
+                    if (result.warning) alert(result.warning);
                     await fetchUserList();
                 } else {
                     alert(`Failed to revoke user: ${result.error || response.statusText}`);
@@ -194,8 +196,8 @@ function initializeUsersSection() {
                 });
                 const result = await response.json();
                 if (response.ok && result.success) {
-                    addUserStatus.style.color = 'green';
-                    addUserStatus.textContent = `User '${username}' created.`;
+                    addUserStatus.style.color = result.warning ? 'red' : 'green';
+                    addUserStatus.textContent = `User '${username}' created.${result.warning ? ` ${result.warning}` : ''}`;
                     usernameInput.value = '';
                     await fetchUserList();
                 } else {
@@ -246,11 +248,17 @@ async function loadToolPolicy() {
         const revision = response.headers.get('X-Config-Revision');
         if (!revision) throw new Error('the gateway sent no policy revision');
         if (!isCurrent()) return; // a newer load owns the editor
-        editor.value = JSON.stringify(data.exists ? data.policy : TOOL_POLICY_EXAMPLE, null, 2);
+        // A file that is not valid JSON comes back as its raw text, so it can be
+        // repaired here: Save works once the text is valid.
+        editor.value = typeof data.text === 'string' ? data.text
+            : JSON.stringify(data.exists ? data.policy : TOOL_POLICY_EXAMPLE, null, 2);
         window.toolPolicyRevision = revision;
         if (button) button.disabled = false;
-        status.style.color = '';
-        status.textContent = data.exists ? '' : 'No policy saved: every user has every enabled tool. Edit the example and save to restrict.';
+        showPolicyBanner(data.state);
+        const broken = policyBannerText(data.state);
+        status.style.color = broken ? 'red' : '';
+        status.textContent = broken ? `${broken} ${data.state.error}`
+            : data.exists ? '' : 'No policy saved: every user has every enabled tool. Edit the example and save to restrict.';
     } catch (error) {
         if (!isCurrent()) return; // a newer load owns the editor
         invalidateToolPolicySnapshot();
@@ -296,6 +304,7 @@ async function saveToolPolicy() {
             }
             status.style.color = 'green';
             status.textContent = 'Policy saved. It applies to the next request.';
+            loadPolicyBanner();
         } else {
             status.style.color = 'red';
             status.textContent = result.error || 'Failed to save policy.';
@@ -306,6 +315,53 @@ async function saveToolPolicy() {
     }
 }
 
+// --- The red banner when tool_policy.json has a mistake ---
+// Above the tabs, on every tab, from GET /admin/tool-policy's `state`: read when
+// the page opens and every 60 seconds.
+function policyBannerText(state) {
+    if (!state || state.ok !== false) return '';
+    return state.using === 'last-good'
+        ? 'The access rules file has a mistake, so the gateway is still using the previous version. Your last edit is not in force.'
+        : 'The access rules file has a mistake and there is no earlier version to use, so all tools are blocked.';
+}
+
+function showPolicyBanner(state) {
+    const banner = document.getElementById('policy-banner');
+    if (!banner) return;
+    const text = policyBannerText(state);
+    banner.hidden = !text;
+    document.getElementById('policy-banner-text').textContent = text;
+    document.getElementById('policy-banner-error').textContent = text ? String(state.error ?? '') : '';
+}
+
+async function loadPolicyBanner() {
+    try {
+        const response = await fetch('/admin/tool-policy');
+        if (!response.ok) { showPolicyBanner(null); return; }
+        showPolicyBanner((await response.json()).state);
+    } catch {
+        // Unreachable: keep what is shown until the next look.
+    }
+}
+
+let policyBannerTimer = null;
+function startPolicyBanner() {
+    loadPolicyBanner();
+    if (!policyBannerTimer) policyBannerTimer = setInterval(loadPolicyBanner, 60_000);
+}
+function stopPolicyBanner() {
+    clearInterval(policyBannerTimer);
+    policyBannerTimer = null;
+    showPolicyBanner(null);
+}
+
+document.getElementById('policy-banner-button')?.addEventListener('click', () => {
+    document.getElementById('nav-users')?.click(); // opens the Users tab and loads the editor
+    const area = document.getElementById('tool-policy-area');
+    area?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    document.getElementById('tool-policy-editor')?.focus();
+});
+
 async function loadUserListAndPolicy() {
     await Promise.all([fetchUserList(), loadToolPolicy(), window.loadTrifecta?.()]);
 }
@@ -313,4 +369,6 @@ async function loadUserListAndPolicy() {
 document.getElementById('save-tool-policy-button')?.addEventListener('click', saveToolPolicy);
 
 window.loadUserList = loadUserListAndPolicy;
+window.startPolicyBanner = startPolicyBanner;
+window.stopPolicyBanner = stopPolicyBanner;
 window.initializeUsersSection = initializeUsersSection;

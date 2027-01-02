@@ -1214,3 +1214,72 @@ test('not-bundled badge: follows the rule of the gateway (isBundledSshMcp)', () 
   const q = bundledPage({ w: sshServer('C:\\Program Files\\nodejs\\Node.EXE', ['c:/gw/Backends/ssh-mcp/build/index.js', '--host=192.0.2.1']) }, { entry: win });
   assert.equal(q.badge('w'), null, 'Windows paths ignore case and slashes');
 });
+
+test('a broken tool_policy.json: the banner says which version is in force, and the editor gets the raw text', async () => {
+  const BROKEN = '{ "users": { "alice": ';
+  const answer = (using) => ({ exists: true, policy: null, text: BROKEN, state: { ok: false, error: 'Unexpected end of JSON input', since: '2027-01-01T00:00:00.000Z', using } });
+  let current = answer('last-good');
+  const { w, doc, posts } = page({ '/admin/tool-policy': () => current });
+  doc.body.insertAdjacentHTML('afterbegin', `
+    <div id="policy-banner" hidden><span id="policy-banner-text"></span><code id="policy-banner-error"></code></div>
+    <textarea id="tool-policy-editor"></textarea><button id="save-tool-policy-button">Save</button><p id="tool-policy-status"></p>`);
+  await w.loadToolPolicy();
+  const banner = doc.getElementById('policy-banner');
+  assert.equal(banner.hidden, false);
+  assert.equal(doc.getElementById('policy-banner-text').textContent,
+    'The access rules file has a mistake, so the gateway is still using the previous version. Your last edit is not in force.');
+  assert.equal(doc.getElementById('policy-banner-error').textContent, 'Unexpected end of JSON input');
+  assert.equal(doc.getElementById('tool-policy-editor').value, BROKEN, 'the raw text, to repair');
+  assert.equal(doc.getElementById('save-tool-policy-button').disabled, false);
+
+  // Save refuses until the text is valid, then sends it.
+  await w.saveToolPolicy();
+  assert.equal(posts.length, 0);
+  assert.match(doc.getElementById('tool-policy-status').textContent, /Not valid JSON/);
+  doc.getElementById('tool-policy-editor').value = '{ "users": { "alice": { "allow": ["*"] } } }';
+  current = { exists: true, policy: { users: { alice: { allow: ['*'] } } }, state: { ok: true } };
+  await w.saveToolPolicy();
+  assert.deepEqual(posts.map(p => p.url), ['/admin/tool-policy']);
+
+  current = answer('nothing');
+  await w.loadPolicyBanner();
+  assert.equal(doc.getElementById('policy-banner-text').textContent,
+    'The access rules file has a mistake and there is no earlier version to use, so all tools are blocked.');
+  current = { exists: true, policy: {}, state: { ok: true } };
+  await w.loadPolicyBanner();
+  assert.equal(banner.hidden, true);
+  // The error is shown as text, never as markup.
+  current = { ...answer('last-good'), state: { ...answer('last-good').state, error: '<img src=x onerror="window.__pwned=1">' } };
+  await w.loadPolicyBanner();
+  assertNoInjection(doc.body);
+});
+
+test('the Users tab shows the warning a delete or a create comes back with', async () => {
+  const WARN = 'The account was deleted, but its exemptions could not be removed.';
+  const MADE = "'alice' still has exemptions in tool_policy.json: people.alice.";
+  const { w, doc } = page({
+    '/admin/users': () => ({ users: [{ username: 'alice', token: 't', createdAt: '2026-01-01T00:00:00.000Z' }] }),
+  });
+  const alerts = [];
+  w.alert = (m) => alerts.push(m);
+  w.confirm = () => true;
+  doc.body.insertAdjacentHTML('beforeend', `
+    <form id="add-user-form"><input id="new-username" value="alice"></form><p id="add-user-status"></p>`);
+  const real = w.fetch;
+  w.fetch = async (url, opts = {}) => {
+    if (opts.method === 'DELETE') return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ success: true, warning: WARN }) };
+    if (opts.method === 'POST' && url === '/admin/users') return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ success: true, user: { username: 'alice' }, warning: MADE }) };
+    return real(url, opts);
+  };
+  await w.loadUserList();
+  doc.querySelector('.delete-button').click();
+  await new Promise(r => setTimeout(r, 20));
+  assert.deepEqual(alerts, [WARN]);
+  w.initializeUsersSection();
+  doc.getElementById('add-user-form').dispatchEvent(new w.Event('submit', { cancelable: true }));
+  await new Promise(r => setTimeout(r, 20));
+  const status = doc.getElementById('add-user-status');
+  assert.match(status.textContent, /created/);
+  assert.ok(status.textContent.includes(MADE));
+  assert.equal(status.style.color, 'red');
+});

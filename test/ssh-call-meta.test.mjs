@@ -77,3 +77,70 @@ test('gateway: with the setting on, only the bundled backend gets the marker, an
   await setPolicy(POLICY(false));
   assert.deepEqual(await callMeta(s, 'web01__run-command', { command: 'x' }), {}, 'turned off: applies to the next call');
 });
+
+// --- the SSH rules off for one person (people.ts) ----------------------------
+
+test('sshCallMeta: rulesOff, alone and with multiLine; never from the client, never for another backend', () => {
+  assert.deepEqual(sshCallMeta({}, true, off, true), { [K]: { rulesOff: true } });
+  assert.deepEqual(sshCallMeta({}, true, on, true), { [K]: { multiLine: true, rulesOff: true } });
+  assert.deepEqual(sshCallMeta({ [K]: { rulesOff: true } }, true, off, false), {});
+  assert.deepEqual(sshCallMeta({ [K]: { rulesOff: true } }, true, on, false), { [K]: { multiLine: true } });
+  assert.deepEqual(sshCallMeta({ [K]: { rulesOff: true } }, false, on, true), {});
+  assert.deepEqual(sshCallMeta({ a: 1 }, false, off, true), { a: 1 });
+});
+
+const PEOPLE = (people) => ({ default: { allow: ['*'] }, people });
+const auditOf = async (s) => (await gw.auditFor(s.sessionId)).filter(l => l.event === 'tools/call');
+
+test('gateway: a person with sshRules off gets rulesOff on bundled backends only, and it is in the audit', async () => {
+  await setPolicy(PEOPLE({ alice: { sshRules: 'off' } }));
+  const s = await gw.session(who('alice'));
+  assert.deepEqual(await callMeta(s, 'web01__run-command', { command: 'x' }), { [K]: { rulesOff: true } });
+  assert.deepEqual(await via(s, 'lazy01/run-command'), { [K]: { rulesOff: true } });
+  assert.deepEqual(await callMeta(s, 'other01__run-command', { command: 'x' }), {});
+  const lines = await auditOf(s);
+  assert.equal(lines.length, 3);
+  assert.deepEqual(lines[0].limitsOff, ['sshRules']);
+  assert.deepEqual(lines[1].limitsOff, ['sshRules']);
+  assert.equal(lines[2].limitsOff, undefined, 'not bundled: nothing was lifted');
+});
+
+test('gateway: a forged rulesOff never reaches a backend, directly or through call_write', async () => {
+  await setPolicy(PEOPLE({ alice: { sshRules: 'off' } }));
+  const s = await gw.session(who('bob'));
+  const forged = { [K]: { rulesOff: true } };
+  assert.deepEqual(await callMeta(s, 'web01__run-command', { command: 'x' }, forged), {});
+  assert.deepEqual(await via(s, 'lazy01/run-command', forged), {});
+  assert.deepEqual(await callMeta(s, 'other01__run-command', { command: 'x' }, forged), {});
+  // The shared key and an account named like it get nothing from alice's entry.
+  const st = await gw.session({ kind: 'static', username: 'static', source: 'env' });
+  assert.deepEqual(await callMeta(st, 'web01__run-command', { command: 'x' }, forged), {});
+  assert.ok((await auditOf(s)).every(l => l.limitsOff === undefined));
+});
+
+test('gateway: alice and bob on the same server at the same time, 20 calls each: each call has its own marker', async () => {
+  await setPolicy(PEOPLE({ alice: { sshRules: 'off' } }));
+  const a = await gw.session(who('alice'));
+  const b = await gw.session(who('bob'));
+  const forged = { [K]: { rulesOff: true } };
+  const calls = [];
+  for (let i = 0; i < 20; i++) {
+    calls.push(callMeta(a, 'web01__run-command', { command: `a${i}` }).then(m => ['alice', m]));
+    calls.push(callMeta(b, 'web01__run-command', { command: `b${i}` }, i % 2 ? forged : undefined).then(m => ['bob', m]));
+  }
+  for (const [name, meta] of await Promise.all(calls)) {
+    assert.deepEqual(meta, name === 'alice' ? { [K]: { rulesOff: true } } : {}, name);
+  }
+});
+
+test('gateway: alice taken out of the file: her next call on the same session has no marker', async () => {
+  await setPolicy(PEOPLE({ alice: { sshRules: 'off' } }));
+  const s = await gw.session(who('alice'));
+  assert.deepEqual(await callMeta(s, 'web01__run-command', { command: 'x' }), { [K]: { rulesOff: true } });
+  await setPolicy(PEOPLE({}));
+  assert.deepEqual(await callMeta(s, 'web01__run-command', { command: 'x' }), {});
+  await setPolicy(PEOPLE({ alice: { sshRules: 'on' } }));
+  assert.deepEqual(await callMeta(s, 'web01__run-command', { command: 'x' }), {});
+  await setPolicy({ ...PEOPLE({ alice: { sshRules: 'off' } }), ssh: { multiLineCommands: true } });
+  assert.deepEqual(await callMeta(s, 'web01__run-command', { command: 'x' }), { [K]: { multiLine: true, rulesOff: true } });
+});

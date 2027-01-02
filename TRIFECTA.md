@@ -190,7 +190,28 @@ allow-all.
 - `allow` is the only way to let a completing call through. Each rule needs a
   `reason` and at least one of `identity` (a users.json username, or `static`) and
   `tool` (pattern). Identity rules never match an unresolved or anonymous caller.
-  Every call a rule lets through is logged at WARN and audited with the reason.
+  `static` means the shared key (`ALLOWED_TOKENS` / `ALLOWED_KEYS`) only, never
+  an account that happens to be named `static`; any other name means that
+  account only. Every call a rule lets through is logged at WARN and audited
+  with the reason.
+
+### Turning the check off for one person
+
+A rule with only an `identity` lets every call of that person through, in
+every session and for both kinds of client:
+
+```json
+"allow": [ { "identity": "alice", "reason": "Lifted by the admin" } ]
+```
+
+Each call that would have been blocked still passes through the check: it is
+logged at WARN and its audit line carries `trifecta.blocked: false`, the
+`override` with its reason, and the axes it completed.
+
+**Turning it back on** (removing the rule) applies from the next call, but a
+conversation that has already touched all three stays refused: a 2025-era
+session until a new one starts, a 2026-07-28 caller until the idle window
+passes or an admin resets it (admin page, or `POST /admin/trifecta/reset`).
 
 ## Known limits
 

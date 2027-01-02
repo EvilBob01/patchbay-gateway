@@ -10,7 +10,7 @@ import { certainWriteTargets, classifyCommand, forbiddenRuleOf, formatReadOnlyRe
 import { normalizeRemotePath, normalizeRemotePathForWindows } from './remote-path.js';
 import { findNeverAllowedWriteTarget, neverAllowedWriteLabel, writeFamilyRuleId } from './never-allowed-writes.js';
 // Patchbay: the admin-controlled rule set (config/ssh_rules.json).
-import { pathReadings, prefixMatches, protectedPathRefusal, refusalText, type PrefixMatcher, type RuleSetProvider, type RuleSnapshot } from '../patchbay/rule-set.js';
+import { pathReadings, prefixMatches, protectedPathRefusal, refusalText, withoutRules, type PrefixMatcher, type RuleSetProvider, type RuleSnapshot } from '../patchbay/rule-set.js';
 import { onlyReads } from '../patchbay/plain-reads.js';
 import { MAX_SCANNED_COMMAND, protectedHitInCommand, protectedHitInHomeUpload } from '../patchbay/protected-text.js';
 import { OperatorError } from '../errors.js';
@@ -273,6 +273,13 @@ export interface PolicyResource {
    * outlast it. Unset means it may last (an interactive session), the strict reading.
    */
   ownShell?: boolean;
+  /**
+   * Patchbay: the gateway turned the SSH rules off for this call (patchbay/call-meta.ts).
+   * The rule set's built-in and custom rules are skipped; the fixed protection, the
+   * operator denylist, the role, the approval settings and OPA are not. Without a rule
+   * set installed it changes nothing. Not sent to OPA.
+   */
+  rulesOff?: boolean;
 }
 
 /**
@@ -364,7 +371,8 @@ export class PolicyEngine {
     resource: PolicyResource = {},
   ): PolicyEvaluation {
     // Patchbay: read once, so a live reload cannot mix two rule sets in one evaluation.
-    const ruleSet = this.ruleSet?.snapshot() ?? null;
+    const loaded = this.ruleSet?.snapshot() ?? null;
+    const ruleSet = loaded !== null && resource.rulesOff === true ? withoutRules(loaded) : loaded;
     // Patchbay: where the fixed protection or a custom write-path rule applies, a command
     // too long for the strict path check is refused before anything reads it (fail closed,
     // ruling R17).

@@ -6,22 +6,27 @@
 import type { Request, Response } from 'express';
 import type { CallerIdentity } from './identity.js';
 import { recordRateLimit, flushRateLimitAudit } from './audit.js';
+import { currentPolicy } from './policy.js';
 import { RATE_LIMIT_ENABLED, RATE_LIMITED_CODE, HTTP_LIMIT, httpLimiter, toolCallLimiter, rateKey, rateLimitErrorData, rateLimitMessage } from './ratelimit.js';
 
 /**
  * Per-identity HTTP throttle for /mcp, /sse and /message (see ratelimit.ts).
  * Runs after authentication, so it only ever charges a known caller. When it
- * rejects, the 429 has already been sent and the caller must return.
+ * rejects, the 429 has already been sent and the caller must return. Async:
+ * every caller must `await` it (an un-awaited promise is truthy).
  *
  * Deliberately no per-rejection logger line: a throttled loop would flood the
  * journal. The audit log gets a coalesced record instead.
  */
-export function rejectIfHttpRateLimited(req: Request, res: Response, identity: CallerIdentity, sessionId?: string,
-    era: 'legacy' | 'modern' = 'legacy'): boolean {
+export async function rejectIfHttpRateLimited(req: Request, res: Response, identity: CallerIdentity, sessionId?: string,
+    era: 'legacy' | 'modern' = 'legacy'): Promise<boolean> {
   if (!RATE_LIMIT_ENABLED) return false;
   const key = rateKey(identity, req.ip || req.socket.remoteAddress);
   const decision = httpLimiter.take(key);
   if (decision.allowed) return false;
+  // The policy is read only on a refusal, so ordinary requests cost nothing
+  // extra. A person whose rate limit is off (people.ts) is let through.
+  if (!(await currentPolicy()).limitsFor(identity).rateLimit) return false;
 
   const data = rateLimitErrorData('http', decision, HTTP_LIMIT);
   recordRateLimit({

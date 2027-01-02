@@ -15,6 +15,11 @@
             <a id="ai-lock-badge" href="#ssh-rules" style="display: none;" title="Whether AI callers may change the SSH command rules. Change it on the SSH rules tab.">AI rule edits: Unknown</a>
             <button id="logout-button" style="display: none;">Logout</button> 
         </div>
+        <div id="policy-banner" role="alert" hidden>
+            <span id="policy-banner-text"></span>
+            <code id="policy-banner-error"></code>
+            <button id="policy-banner-button" type="button">Open the JSON editor</button>
+        </div>
         <nav id="main-nav" style="display: none;">
              <button id="nav-servers" class="nav-button active">Servers</button>
              <button id="nav-catalog" class="nav-button">Catalog</button>

@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.6.0 (2027-01-01)
+
+### Added
+
+- **Limits per person.** A `people` section in `tool_policy.json` turns the SSH rules or the
+  rate limit off for one person (`"people": { "alice": { "sshRules": "off", "rateLimit": "off" } }`;
+  `static` means the shared key). Anyone not listed keeps every limit. With the SSH rules off,
+  that person's AI can reboot servers and change login keys on the SSH hosts they may use; the
+  protection of the gateway's own files, `read-command`'s read-only check and each host's own
+  role, sudo, approval and denylist settings stay. Calls that used an exemption are logged with
+  `limitsOff`. The trifecta check can already be turned off for one person with an identity-only
+  `trifecta.allow` rule; `static` there now means the shared key only.
+- **Every change to `tool_policy.json` is logged**, as `tool-policy` audit lines: who (an admin,
+  or a hand edit found within a few seconds) and what changed.
+
+### Changed
+
+- **A broken `tool_policy.json` no longer stops everyone.** The gateway keeps using the last good
+  version, and the admin page shows a red banner until the file is fixed; its button opens the
+  editor with the file's text. Only a file that is broken when the gateway starts still blocks
+  every tool. A missing file still means no policy.
+- **Deleting an account also removes its exemptions** (`people`, `trifecta.allow`), so a new
+  account given the same name starts with every limit on. An account cannot be named `static`.
+
 ## 1.5.1 (2026-12-30)
 
 Fixes to 1.5.0's file transfers, found in an outside review.

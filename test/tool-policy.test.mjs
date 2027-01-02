@@ -9,7 +9,7 @@ import path from 'node:path';
 const dir = mkdtempSync(path.join(tmpdir(), 'tool-policy-'));
 const POLICY = path.join(dir, 'tool_policy.json');
 process.env.MCP_TOOL_POLICY_PATH = POLICY; // must be set before the import
-const { compilePolicy, currentPolicy, NO_POLICY } = await import('../build/policy.js');
+const { compilePolicy, currentPolicy, policyFileState, NO_POLICY } = await import('../build/policy.js');
 
 const user = (username) => ({ kind: 'user', username, source: 'users.json' });
 const STATIC = { kind: 'static', username: 'static', source: 'env' };
@@ -107,7 +107,7 @@ await test('unknown top-level keys are tolerated (room for later features)', () 
   assert.throws(() => compilePolicy({ trifecta: { anything: true } }), /trifecta/);
 });
 
-await test('live file: absent -> allow, edit -> applies, invalid -> fail closed, removed -> allow', async () => {
+await test('live file: absent -> allow, edit -> applies, invalid -> last good version, removed -> allow', async () => {
   rmSync(POLICY, { force: true });
   assert.equal((await currentPolicy()).configured, false);
 
@@ -123,23 +123,110 @@ await test('live file: absent -> allow, edit -> applies, invalid -> fail closed,
 
   writeFileSync(POLICY, '{ not json');
   p = await currentPolicy();
-  assert.equal(ok(p, user('a'), 'one', 't'), false, 'invalid file fails closed');
-  assert.equal(ok(p, STATIC, 'one', 't'), false);
+  assert.equal(ok(p, user('a'), 'two', 't'), true, 'invalid file: the last good version still decides');
+  assert.equal(ok(p, user('a'), 'three', 't'), false);
+  assert.equal(policyFileState().ok, false);
+  assert.equal(policyFileState().using, 'last-good');
 
   rmSync(POLICY);
   assert.equal((await currentPolicy()).configured, false);
+  assert.deepEqual(policyFileState(), { ok: true });
+});
+
+await test('last good version: an invalid edit, then a valid file with a mistake in it, then a fix', async () => {
+  rmSync(POLICY, { force: true });
+  await currentPolicy();
+  const good = {
+    default: { allow: [] },
+    users: { a: { allow: ['one/*'] } },
+    people: { a: { sshRules: 'off' } },
+    trifecta: { mode: 'monitor' },
+    ssh: { multiLineCommands: true },
+  };
+  writeFileSync(POLICY, JSON.stringify(good));
+  const first = await currentPolicy();
+  const same = (p, label) => {
+    assert.equal(ok(p, user('a'), 'one', 't'), true, label);
+    assert.equal(ok(p, user('a'), 'two', 't'), false, label);
+    assert.equal(ok(p, user('b'), 'one', 't'), false, label);
+    assert.deepEqual(p.limitsFor(user('a')), { sshRules: false, rateLimit: true }, label);
+    assert.equal(p.trifecta.mode, 'monitor', label);
+    assert.equal(p.ssh.multiLineCommands, true, label);
+  };
+  same(first, 'good');
+
+  writeFileSync(POLICY, '{ "users": { "a": { "allow": ["*"] ');
+  same(await currentPolicy(), 'half saved');
+  const broken = policyFileState();
+  assert.equal(broken.ok, false);
+  assert.equal(broken.using, 'last-good');
+  assert.match(broken.error, /JSON/);
+  assert.ok(!Number.isNaN(Date.parse(broken.since)));
+
+  writeFileSync(POLICY, JSON.stringify({ users: { a: { allow: ['*'], sshRules: 'off' } } }));
+  same(await currentPolicy(), 'unknown key in users');
+  assert.match(policyFileState().error, /users\.a: unknown key "sshRules"/);
+  assert.equal(policyFileState().since, broken.since, 'still broken since the first mistake');
+
+  writeFileSync(POLICY, JSON.stringify({ users: { a: { allow: ['*'] } } }));
+  const fixed = await currentPolicy();
+  assert.equal(ok(fixed, user('a'), 'two', 't'), true, 'the fix applies on the next look');
+  assert.deepEqual(fixed.limitsFor(user('a')), { sshRules: true, rateLimit: true });
+  assert.deepEqual(policyFileState(), { ok: true });
+  rmSync(POLICY);
+  await currentPolicy();
+});
+
+const okB = (p, identity, backend) => p.decideBackend({ identity, backend }).allowed;
+
+await test('broken with no earlier version: every call is refused; a fix unblocks without a restart', async () => {
+  rmSync(POLICY, { force: true });
+  await currentPolicy();
+  writeFileSync(POLICY, JSON.stringify({ users: { a: { allow: ['one/*'] } } }));
+  await currentPolicy();
+  rmSync(POLICY);
+  await currentPolicy(); // the deletion is seen
+  await new Promise(r => setTimeout(r, 5200)); // and the file stays away: no earlier version any more
+  await currentPolicy();
+  writeFileSync(POLICY, '{ not json');
+  const p = await currentPolicy();
+  assert.equal(ok(p, user('a'), 'one', 't'), false, 'not answered with the version from before the deletion');
+  assert.equal(p.decide({ identity: user('a'), backend: 'one', tool: 't' }).rule, 'invalid-policy');
+  assert.equal(policyFileState().using, 'nothing');
+  assert.deepEqual(p.limitsFor(user('a')), { sshRules: true, rateLimit: true });
+  // Resources and prompts too: nobody gets a backend.
+  assert.equal(okB(p, user('a'), 'x'), false);
+  assert.equal(p.decideBackend({ identity: user('a'), backend: 'x' }).rule, 'invalid-policy');
+  writeFileSync(POLICY, JSON.stringify({ users: { a: { allow: ['one/*'] } } }));
+  assert.equal(ok(await currentPolicy(), user('a'), 'one', 't'), true);
+  assert.deepEqual(policyFileState(), { ok: true });
+  rmSync(POLICY);
+  await currentPolicy();
+});
+
+await test('an editor that deletes the file and then writes it: the last good version stays in force meanwhile', async () => {
+  writeFileSync(POLICY, JSON.stringify({ default: { allow: [] }, users: { a: { allow: ['one/*'] } } }));
+  assert.equal(ok(await currentPolicy(), user('a'), 'one', 't'), true);
+  rmSync(POLICY);
+  assert.equal(await currentPolicy(), NO_POLICY, 'while it is missing: no policy, as before');
+  writeFileSync(POLICY, '{ "default": '); // caught half-written
+  const p = await currentPolicy();
+  assert.equal(ok(p, user('a'), 'one', 't'), true, 'not blocked: the version from before the save');
+  assert.equal(ok(p, user('a'), 'two', 't'), false);
+  assert.equal(policyFileState().using, 'last-good');
+  writeFileSync(POLICY, JSON.stringify({ default: { allow: [] }, users: { a: { allow: ['two/*'] } } }));
+  assert.equal(ok(await currentPolicy(), user('a'), 'two', 't'), true, 'the finished save applies');
+  assert.deepEqual(policyFileState(), { ok: true });
+  rmSync(POLICY);
+  await currentPolicy();
 });
 
 // --- backend-level decisions: resources, resource templates and prompts ----
-const okB = (p, identity, backend) => p.decideBackend({ identity, backend }).allowed;
 
-await test('decideBackend: no policy allows everyone, an invalid one nobody', async () => {
+// An invalid policy with nothing to fall back on allows nobody a backend: checked
+// in "broken with no earlier version" above, where that state is reached.
+await test('decideBackend: no policy allows everyone', async () => {
   for (const id of [user('a'), STATIC, UNKNOWN, ANON]) assert.equal(okB(NO_POLICY, id, 'x'), true);
-  writeFileSync(POLICY, '{ not json');
-  const p = await currentPolicy();
-  assert.equal(okB(p, user('a'), 'x'), false);
-  assert.equal(p.decideBackend({ identity: user('a'), backend: 'x' }).rule, 'invalid-policy');
-  rmSync(POLICY);
 });
 
 await test('decideBackend: whole-backend allow grants, whole-backend deny hides', () => {

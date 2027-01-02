@@ -8,5 +8,8 @@
     "example-operator": { "allow": ["example-server/*"] },
     "example-auditor": { "role": "readonly", "deny": ["example-billing/*"] }
   },
-  "ssh": { "multiLineCommands": false }
+  "ssh": { "multiLineCommands": false },
+  "people": {
+    "example-operator": { "rateLimit": "off" }
+  }
 }

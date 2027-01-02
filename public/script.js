@@ -369,6 +369,7 @@ const handleLoginSuccess = async () => {
     await loadAdminFeatures();
     applyFeedbackVersion();
 
+    window.startPolicyBanner?.();
     showSection('servers-section');
     if (typeof loadServerConfig === 'function') {
         await loadServerConfig(); 
@@ -405,6 +406,7 @@ const handleLoginSuccess = async () => {
 const handleLogoutSuccess = () => {
     if (logoutButton) logoutButton.style.display = 'none'; 
     window.SshRules?.reset(); // the lock badge too
+    window.stopPolicyBanner?.();
     window.showServerNote?.('');
     loginSection.style.display = 'block';
     mainNav.style.display = 'none';

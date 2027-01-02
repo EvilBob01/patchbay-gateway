@@ -21,7 +21,8 @@ import { reloadBackends, withReloadLock, stopBackends, getCurrentProxyState, ref
     getBackendStatus, reconnectBackendNow, onBackendStateChanged } from './mcp-proxy.js';
 import { currentActiveServersConfig } from './backends.js';
 import { PinError } from './toolPins.js';
-import { compilePolicy, readPolicyFile, writePolicyFile, currentPolicy, TOOL_POLICY_PATH } from './policy.js';
+import { compilePolicy, readPolicyFile, writePolicyFile, currentPolicy, policyFileState, TOOL_POLICY_PATH } from './policy.js';
+import { withoutExemptions } from './policyChanges.js';
 import { listWindowedTrifecta, resetWindowedTrifecta, effectiveModernMode, MAX_MODERN_IDLE_MINUTES } from './trifecta.js';
 import { recordTrifectaReset } from './audit.js';
 import { loadConfig } from './config.js';
@@ -986,6 +987,11 @@ export async function registerAdminRoutes(app: Express, adminFeatures: AdminFeat
                 return res.status(400).json({ error: 'A non-empty username is required.' });
             }
             const trimmedUsername = username.trim();
+            // "static" in tool_policy.json means the shared key; an account with
+            // that name would be confused with it.
+            if (trimmedUsername === 'static') {
+                return res.status(400).json({ error: "'static' is the name of the shared key." });
+            }
             const users = await loadUsers();
             if (users.some(u => u.username === trimmedUsername)) {
                 return res.status(409).json({ error: `User '${trimmedUsername}' already exists.` });
@@ -996,7 +1002,15 @@ export async function registerAdminRoutes(app: Express, adminFeatures: AdminFeat
             await saveUsers(users);
             addUserToken(token);
             logger.log(`Admin '${req.session.user?.username}' created user '${trimmedUsername}'.`);
-            res.json({ success: true, user: newUser });
+            // Exemptions in force for this name apply to the new account. Deleting an
+            // account removes them, so they are either set up on purpose or left over
+            // from a delete that could not remove them (a broken file): say which apply.
+            const exempt = await exemptionsInForce(newUser);
+            const warning = exempt.length === 0 ? undefined
+                : `'${trimmedUsername}' has exemptions in tool_policy.json, which apply to this account: ${exempt.join(', ')}. `
+                  + 'Remove them in the Tool access policy if they were meant for someone else.';
+            if (warning) logger.warn(`User '${trimmedUsername}' was created with exemptions in force: ${exempt.join(', ')}.`);
+            res.json({ success: true, user: newUser, ...(warning ? { warning } : {}) });
         } catch (error: any) {
             logger.error('Error creating user:', error);
             res.status(500).json({ error: 'Failed to create user.' });
@@ -1020,28 +1034,73 @@ export async function registerAdminRoutes(app: Express, adminFeatures: AdminFeat
             dropLinksOf(gone);
             await removeCallerFolder(gone).catch((err: any) =>
                 logger.warn(`Transfer files of revoked user '${username}' could not be removed: ${err?.message ?? err}`));
+            // Exemptions go with the account (people, trifecta.allow), so a new
+            // account given the same name starts with every limit on. Its `users`
+            // entry stays: it may hold restrictions. Not undone on failure: the
+            // account is gone either way, and the answer says what is left.
+            const warning = await dropExemptions(username, req.session.user?.username || 'unknown');
             logger.log(`Admin '${req.session.user?.username}' revoked user '${username}'.`);
-            res.json({ success: true });
+            res.json({ success: true, ...(warning ? { warning } : {}) });
         } catch (error: any) {
             logger.error('Error revoking user:', error);
             res.status(500).json({ error: 'Failed to revoke user.' });
         }
     });
 
+    /** The exemptions the policy in force gives an account, in words; empty when it has none. */
+    async function exemptionsInForce(user: UserRecord): Promise<string[]> {
+        const policy = await currentPolicy();
+        const identity = { kind: 'user', username: user.username, source: 'users.json', createdAt: user.createdAt } as const;
+        const limits = policy.limitsFor(identity);
+        const out: string[] = [];
+        if (!limits.sshRules) out.push(`people.${user.username}.sshRules off`);
+        if (!limits.rateLimit) out.push(`people.${user.username}.rateLimit off`);
+        if (policy.trifecta.allow.some(r => r.identity === user.username)) out.push('trifecta.allow');
+        return out;
+    }
+
+    /** Remove a deleted account's exemptions from tool_policy.json; a warning when it could not. */
+    async function dropExemptions(username: string, admin: string): Promise<string | undefined> {
+        try {
+            await withFileLock(TOOL_POLICY_PATH, async () => {
+                const raw = await readPolicyFile();
+                if (raw === null) return;
+                const next = withoutExemptions(JSON.parse(raw), username);
+                if (next === null) return;
+                await writePolicyFile(next, { via: 'admin', actor: admin });
+            });
+            return undefined;
+        } catch (error: any) {
+            const why = error?.message || String(error);
+            logger.error(`User '${username}' was deleted, but their exemptions in ${TOOL_POLICY_PATH} could not be removed: ${why}`);
+            return `The account was deleted, but its exemptions in tool_policy.json (people, trifecta.allow) could not be removed: ${why}. `
+                + 'Fix the file and remove them by hand before giving the name to someone else.';
+        }
+    }
+
     // --- Per-tool authorization policy (config/tool_policy.json) ---
     // Takes effect on the next tools/list or tools/call; no restart, no reload,
     // same as user add/revoke. See policy.ts for the format.
     app.get('/admin/tool-policy', isAuthenticated, async (req, res) => {
+        let raw: string | null;
         try {
-            const raw = await readPolicyFile();
-            res.setHeader('Cache-Control', 'no-store');
-            res.setHeader(REVISION_HEADER, revisionOf(raw));
-            res.json({ exists: raw !== null, policy: raw === null ? null : JSON.parse(raw) });
+            raw = await readPolicyFile();
         } catch (error: any) {
-            // Unparseable on disk (hand edit): return the text so it can be fixed.
             logger.error('Error reading tool policy:', error?.message || error);
-            res.status(500).json({ error: `Failed to read tool policy: ${error?.message || error}` });
+            return res.status(500).json({ error: `Failed to read tool policy: ${error?.message || error}` });
         }
+        // `state` says whether the file on disk is in force (policy.ts): a
+        // broken one is not, and the last good version, if any, still is.
+        await currentPolicy();
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader(REVISION_HEADER, revisionOf(raw));
+        let policy: unknown = null;
+        let parsed = raw !== null;
+        if (raw !== null) {
+            try { policy = JSON.parse(raw); } catch { parsed = false; }
+        }
+        // Unparseable on disk (hand edit): the raw text, so the page can repair it.
+        res.json({ exists: raw !== null, policy, ...(raw !== null && !parsed ? { text: raw } : {}), state: policyFileState() });
     });
 
     app.post('/admin/tool-policy', isAuthenticated, async (req, res) => {
@@ -1054,7 +1113,7 @@ export async function registerAdminRoutes(app: Express, adminFeatures: AdminFeat
         try {
             revision = await withFileLock(TOOL_POLICY_PATH, async () => {
                 assertFresh(expectedRevision(req), revisionOf(await readPolicyFile()));
-                await writePolicyFile(req.body);
+                await writePolicyFile(req.body, { via: 'admin', actor: req.session.user?.username || 'unknown' });
                 return revisionOf(await readPolicyFile());
             });
         } catch (error: any) {
@@ -1110,7 +1169,7 @@ export async function registerAdminRoutes(app: Express, adminFeatures: AdminFeat
                 const modern = trifecta.modern && typeof trifecta.modern === 'object' ? trifecta.modern : {};
                 const next = { ...policy, trifecta: { ...trifecta, modern: { ...modern, idleMinutes } } };
                 compilePolicy(next);
-                await writePolicyFile(next);
+                await writePolicyFile(next, { via: 'admin', actor: req.session.user?.username || 'unknown' });
                 return revisionOf(await readPolicyFile());
             });
         } catch (error: any) {
@@ -1146,7 +1205,7 @@ export async function registerAdminRoutes(app: Express, adminFeatures: AdminFeat
                 const ssh = policy.ssh && typeof policy.ssh === 'object' && !Array.isArray(policy.ssh) ? policy.ssh : {};
                 const next = { ...policy, ssh: { ...ssh, multiLineCommands } };
                 compilePolicy(next);
-                await writePolicyFile(next);
+                await writePolicyFile(next, { via: 'admin', actor: req.session.user?.username || 'unknown' });
                 return revisionOf(await readPolicyFile());
             });
         } catch (error: any) {

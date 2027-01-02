@@ -105,6 +105,13 @@ export interface ToolCallAuditEntry {
    * backend may still be running the call.
    */
   timedOut?: { afterMs: number; limit: string; timeoutMs: number; maxTotalMs: number; source: string };
+  /**
+   * Limits that were off for this call because the person is exempt
+   * (people.ts): "rateLimit" when it passed only because of that, "sshRules"
+   * when it was sent to the bundled ssh-mcp with the SSH rules off (not that a
+   * rule would have refused it). Written only when not empty.
+   */
+  limitsOff?: Array<'rateLimit' | 'sshRules'>;
 }
 
 function currentFile(): string {
@@ -215,6 +222,7 @@ export function recordToolCall(entry: ToolCallAuditEntry): void {
     ...(entry.attempts !== undefined ? { attempts: entry.attempts } : {}),
     ...(entry.retryRefused ? { retryRefused: entry.retryRefused } : {}),
     ...(entry.timedOut ? { timedOut: entry.timedOut } : {}),
+    ...(entry.limitsOff?.length ? { limitsOff: entry.limitsOff } : {}),
     ...(LOG_ARGUMENTS ? { arguments: entry.arguments ?? null } : {}),
   }) + '\n';
 
@@ -399,6 +407,31 @@ export function recordSshRulesChange(e: {
   appendLine(JSON.stringify({
     ts: new Date().toISOString(),
     event: 'ssh-rules',
+    via: e.via,
+    actor: e.actor,
+    changes: e.changes,
+    revision: e.revision,
+    ...(e.error ? { error: e.error } : {}),
+  }) + '\n');
+}
+
+/**
+ * Record a change to config/tool_policy.json (policy.ts): a save by an admin
+ * or an AI caller, or a change found on disk (`via: 'file'`, actor null).
+ * `changes` is diffPolicy's list (policyChanges.ts); `error` says why a file
+ * found on disk is not in force (the last good version, if any, still is).
+ */
+export function recordPolicyChange(e: {
+  via: 'admin' | 'ai' | 'file';
+  actor: string | null;
+  changes: string[];
+  revision: string;
+  error?: string;
+}): void {
+  if (!ENABLED) return;
+  appendLine(JSON.stringify({
+    ts: new Date().toISOString(),
+    event: 'tool-policy',
     via: e.via,
     actor: e.actor,
     changes: e.changes,

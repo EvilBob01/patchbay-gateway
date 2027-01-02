@@ -455,10 +455,14 @@ const AXIS_PHRASE: Record<Axis, string> = {
 
 function findOverride(cfg: TrifectaConfig, identity: CallerIdentity, backend: string, tool: string): AllowRule | undefined {
   // Identity overrides need an attributable caller. An unresolved or
-  // anonymous session can never be exempted by name.
-  const named = identity.kind === 'user' || identity.kind === 'static';
+  // anonymous session can never be exempted by name. "static" means the shared
+  // key only, never an account that happens to be named "static"; any other
+  // name means that account only.
+  const byName = (name: string) => name === 'static'
+    ? identity.kind === 'static'
+    : identity.kind === 'user' && identity.username === name;
   return cfg.allow.find(r =>
-    (r.identity === undefined || (named && r.identity === identity.username)) &&
+    (r.identity === undefined || byName(r.identity)) &&
     (r.tool === undefined || patternMatches(r.tool, backend, tool)));
 }
 

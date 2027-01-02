@@ -168,6 +168,22 @@ header .header-top-row h1::before {
     background: color-mix(in srgb, var(--accent-contrast) 24%, transparent);
     border-style: dashed;
 }
+/* tool_policy.json has a mistake (users.js, loadPolicyBanner). */
+#policy-banner {
+    margin: .6rem 0 0;
+    padding: .6rem .8rem;
+    border-radius: 6px;
+    background: var(--danger);
+    color: #fff;
+    font-size: .88rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: .4rem .8rem;
+    align-items: center;
+}
+#policy-banner[hidden] { display: none; }
+#policy-banner code { color: #fff; background: rgba(0, 0, 0, .25); padding: .1rem .35rem; border-radius: 4px; overflow-wrap: anywhere; }
+#policy-banner button { margin-left: auto; }
 #logout-button:hover { background: color-mix(in srgb, var(--accent-contrast) 26%, transparent); }
 
 /* ------------------------------------------------------------------- nav */

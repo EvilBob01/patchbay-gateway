@@ -48,7 +48,7 @@ export interface McpTransportDeps {
   /** Caller identity behind an already-authenticated request (httpAuth.ts). */
   identityForRequest(req: Request): Promise<CallerIdentity>;
   /** Per-identity HTTP throttle (httpRateLimit.ts). */
-  rejectIfHttpRateLimited(req: Request, res: Response, identity: CallerIdentity, sessionId?: string, era?: 'legacy' | 'modern'): boolean;
+  rejectIfHttpRateLimited(req: Request, res: Response, identity: CallerIdentity, sessionId?: string, era?: 'legacy' | 'modern'): Promise<boolean>;
 }
 
 const sseTransports = new Map<string, SSEServerTransport>();
@@ -220,7 +220,7 @@ export function registerMcpTransportRoutes(app: Express, deps: McpTransportDeps)
 
     // Resolved once per connection, after the auth check above has passed.
     const reqIdentity = await identityForRequest(req);
-    if (rejectIfHttpRateLimited(req, res, reqIdentity)) return;
+    if (await rejectIfHttpRateLimited(req, res, reqIdentity)) return;
 
     let clientTransport: SSEServerTransport | null = null;
     const sessionIdFromClientQuery = req.query.session_id as string | undefined;
@@ -333,7 +333,7 @@ export function registerMcpTransportRoutes(app: Express, deps: McpTransportDeps)
     // headers: a 2026-07-28 client sends its MCP-Protocol-Version on every
     // request, and Mcp-Session-Id means a 2025-era session.
     const eraHint = !clientSessionHeader && isModernProtocolHeader(req.headers['mcp-protocol-version']) ? 'modern' : 'legacy';
-    if (rejectIfHttpRateLimited(req, res, reqIdentity, clientSessionHeader, eraHint)) return;
+    if (await rejectIfHttpRateLimited(req, res, reqIdentity, clientSessionHeader, eraHint)) return;
 
     // Only now read and parse the body (bounded; 413 / 400 answered here).
     if (!await parseMcpBody(req, res)) return;
@@ -558,7 +558,7 @@ export function registerMcpTransportRoutes(app: Express, deps: McpTransportDeps)
       return res.status(404).send({ error: `No active session found for ID ${sessionId}` });
     }
 
-    if (rejectIfHttpRateLimited(req, res, getSessionIdentity(sessionId) || UNKNOWN_IDENTITY, sessionId)) return;
+    if (await rejectIfHttpRateLimited(req, res, getSessionIdentity(sessionId) || UNKNOWN_IDENTITY, sessionId)) return;
     // The session id is this endpoint's credential: parse only after it and the rate limit.
     if (!await parseMcpBody(req, res)) return;
 
